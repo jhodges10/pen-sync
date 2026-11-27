@@ -201,6 +201,31 @@ renamed icons' old names as aliases, and each is checked in Pencil once.
 A screen is a picture of the code: change it by changing the story or the components, then
 export it again.
 
+### Screens from a native app
+
+A repo with `source` names screens instead of stories, with two more commands:
+
+```json
+"source": {
+  "screen": "bin/app --ds-screen {id} {theme} {out}",
+  "screens": "bin/app --ds-screens {out}"
+}
+```
+
+| Command | Writes to `{out}` |
+| --- | --- |
+| `screen` | `{ name, group, context, shot, screen }`: `screen` a tree as `snapshot` writes one, `shot` a PNG of the same frame (relative to `{out}`'s folder). An element with `ds` (its registry id) and `props` (its options, as the variant keys' axes) becomes an instance of the closest library variant; a box marked `raster` (a picture, a GPU surface) is filled with its own crop of `shot`. |
+| `screens` | `{ screens: [{ id, name, group }] }`, the screens `--all` exports. |
+
+```bash
+node $DS/export-screen.mjs page.timeline --to design/app.pen --headless
+node $DS/export-screen.mjs --all --to design/app.pen --headless   # every screen, a row per group
+```
+
+Each screen's PNG is kept in `screens/` beside the design file (`--assets` for another folder):
+the raster layers point into it with a crop transform. `--all` places screens it hasn't exported
+before in a row per group; one exported before stays where a designer moved it.
+
 ## How it works
 
 - **Export:** headless Chromium renders the VariantMatrix story under every theme, snapshots

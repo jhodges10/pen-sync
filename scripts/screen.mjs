@@ -108,6 +108,9 @@ const NEUTRAL = {
   fill: "#00000000",
   stroke: "#00000000",
   strokeWidth: 0,
+  // Where a stroke sits means nothing without one: a borderless element still
+  // fits a component drawn with an inner border.
+  strokeAlignment: "inner",
   effect: [],
   opacity: 1,
   cornerRadius: 0,
@@ -297,4 +300,62 @@ export function instanceMatcher(library, { alias, report, same }) {
     report.instances[node.ds] = (report.instances[node.ds] ?? 0) + 1;
     return matchInstance(best.candidate, drawn, { alias, same, slotChildren }).node;
   };
+}
+
+// The flags that take a value; every other `--` flag stands alone.
+const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets"]);
+
+/** The arguments that aren't flags or a flag's value: the ids to export. */
+export function positionals(args) {
+  return args.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUED.has(args[i - 1])));
+}
+
+
+/**
+ * The image fill that shows box `node` cut out of a screenshot of the whole
+ * screen (`url`, `size` its width and height in the tree's units): Pencil's
+ * crop transform maps the image's 0..1 coordinates into the box's.
+ */
+export function cropFill(node, size, url) {
+  const r = (v) => Math.round(v * 1e6) / 1e6;
+  return {
+    type: "image",
+    enabled: true,
+    url,
+    mode: "stretch",
+    transform: [r(size.w / node.w), 0, 0, r(size.h / node.h), r(-node.x / node.w), r(-node.y / node.h)],
+  };
+}
+
+/** `tree` with each `raster` box given `image`, its crop of the screen's PNG at `url`. */
+export function fillRasters(tree, url) {
+  const size = { w: tree.w, h: tree.h };
+  const walk = (n) => {
+    const out = n.children ? { ...n, children: n.children.map(walk) } : { ...n };
+    if (n.raster && n.w > 0 && n.h > 0) out.image = cropFill(n, size, url);
+    return out;
+  };
+  return walk(tree);
+}
+
+/**
+ * Where `--all` puts screens that weren't exported before: a row per group in
+ * the order the groups first appear, left to right, `gap` apart.
+ */
+export function rowLayout(items, gap = 200) {
+  const groups = [];
+  for (const it of items) if (!groups.includes(it.group ?? "")) groups.push(it.group ?? "");
+  const at = new Map();
+  let y = 0;
+  for (const g of groups) {
+    let x = 0;
+    let tallest = 0;
+    for (const it of items.filter((i) => (i.group ?? "") === g)) {
+      at.set(it.key, { x, y });
+      x += it.width + gap;
+      tallest = Math.max(tallest, it.height);
+    }
+    y += tallest + gap * 2;
+  }
+  return at;
 }

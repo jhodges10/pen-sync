@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { applyOverrides, instanceMatcher, libraryComponents, matchInstance } from "./screen.mjs";
+import {
+  applyOverrides,
+  cropFill,
+  fillRasters,
+  instanceMatcher,
+  libraryComponents,
+  matchInstance,
+  positionals,
+  rowLayout,
+} from "./screen.mjs";
 
 // A library as the sync writes it: a base frame with metadata, a variant that
 // is an instance of it, and a card with a slot.
@@ -103,6 +112,33 @@ describe("matchInstance", () => {
     assert.equal(cost, 2);
   });
 
+  test("a borderless element fits a component with an aligned border", () => {
+    const bordered = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "O0",
+            name: "Button/Outline",
+            reusable: true,
+            context: "<Button />\nsrc/button.tsx\nStorybook: x\nVariant: variant=outline",
+            metadata: { type: "ds", id: "button", variant: {}, base: true },
+            stroke: "$--color-border",
+            strokeWidth: 1,
+            strokeAlignment: "inner",
+            children: [{ type: "text", id: "tx", name: "Label", content: "Button" }],
+          },
+        ],
+      },
+      "ds",
+    );
+    const drawn = { type: "frame", name: "button", children: [{ type: "text", name: "Label", content: "Save" }] };
+    const { node } = matchInstance(bordered.button[0], drawn, { alias: "u" });
+    assert.equal(node.stroke, "#00000000");
+    assert.equal(node.strokeWidth, 0);
+    assert.equal(node.strokeAlignment, undefined);
+  });
+
   test("the matcher picks the variant with the fewest overrides", () => {
     const report = {};
     const match = instanceMatcher(lib, { alias: "u", report });
@@ -152,5 +188,60 @@ describe("matchInstance", () => {
     const lib2 = libraryComponents(label, "ds");
     const { node } = matchInstance(lib2.label[0], { type: "text", name: "Label", content: "Email", x: 0, y: 0 }, { alias: "u" });
     assert.deepEqual(node.descendants, { "u:lt": { content: "Email" } });
+  });
+});
+
+describe("native screens", () => {
+  test("a raster box is filled with its own crop of the screen's PNG", () => {
+    const fill = cropFill({ x: 100, y: 50, w: 200, h: 100 }, { w: 1000, h: 500 }, "./screens/s.png");
+    assert.deepEqual(fill, {
+      type: "image",
+      enabled: true,
+      url: "./screens/s.png",
+      mode: "stretch",
+      transform: [5, 0, 0, 5, -0.5, -0.5],
+    });
+    // The crop maps the box's corners onto the unit square.
+    const [a, , , d, e, f] = fill.transform;
+    assert.equal(a * (100 / 1000) + e, 0);
+    assert.equal(a * (300 / 1000) + e, 1);
+    assert.equal(d * (150 / 500) + f, 1);
+  });
+
+  test("only boxes marked raster, with a size, get an image", () => {
+    const tree = {
+      kind: "element",
+      w: 1000,
+      h: 500,
+      children: [
+        { kind: "element", raster: true, x: 0, y: 0, w: 10, h: 10, children: [] },
+        { kind: "element", raster: true, x: 0, y: 0, w: 0, h: 10, children: [] },
+        { kind: "text", x: 0, y: 0, w: 10, h: 10 },
+      ],
+    };
+    const out = fillRasters(tree, "./a.png");
+    assert.equal(out.children[0].image.url, "./a.png");
+    assert.equal(out.children[1].image, undefined);
+    assert.equal(out.children[2].image, undefined);
+    assert.equal(tree.children[0].image, undefined, "the input is left alone");
+  });
+
+  test("--all lays screens out a row per group, in first-seen order", () => {
+    const at = rowLayout(
+      [
+        { key: "a", group: "Pages", width: 100, height: 50 },
+        { key: "b", group: "Windows", width: 40, height: 30 },
+        { key: "c", group: "Pages", width: 100, height: 80 },
+      ],
+      10,
+    );
+    assert.deepEqual(at.get("a"), { x: 0, y: 0 });
+    assert.deepEqual(at.get("c"), { x: 110, y: 0 });
+    assert.deepEqual(at.get("b"), { x: 0, y: 100 });
+  });
+
+  test("ids are the arguments that aren't flags or a flag's value", () => {
+    assert.deepEqual(positionals(["page.a", "--to", "x.pen", "--headless", "page.b", "--assets", "dir"]), ["page.a", "page.b"]);
+    assert.deepEqual(positionals(["--all", "--to", "x.pen"]), []);
   });
 });
