@@ -1,3 +1,9 @@
+## v0.6.0 (2026-11-28)
+
+### Feat
+
+- export a native app's screens through source commands (#3)
+
 ## v0.5.0 (2026-11-12)
 
 ### Feat
