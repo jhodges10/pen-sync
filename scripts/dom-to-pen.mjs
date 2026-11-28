@@ -1305,10 +1305,13 @@ export function convertInstance(trees, ctx) {
         name: role(node.slot) ?? "Label",
         ...(node.slot ? { context: node.slot } : {}),
         // A wrapper that grew (`flex-1`, or before an `ms-auto` item) passes
-        // its width on, or the text would hug and the row would close up.
+        // its width on, or the text would hug and the row would close up; so
+        // does one sized wider than its text (a form row's label column).
         ...(common.width === "fill_container"
           ? { width: "fill_container", textGrowth: "fixed-width" }
-          : {}),
+          : typeof common.width === "number" && rawOnly && common.width - rawOnly.w > 1
+            ? { width: common.width, textGrowth: "fixed-width" }
+            : {}),
       });
     }
     const flow = flowOf(node);

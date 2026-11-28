@@ -349,6 +349,26 @@ describe("convertInstance", () => {
   });
 });
 
+test("a fixed-width wrapper around one text keeps its width as the text's", () => {
+  const ctx = { index, id: "row", ...fresh() };
+  const label = (w, cls) =>
+    element({
+      display: "flex",
+      cls,
+      w,
+      h: 16,
+      children: [{ kind: "text", content: "Delay", x: 0, y: 0, w: 32, h: 16, color: "#ffffff", font: "x", size: 12, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none" }],
+    });
+  const row = (child) => element({ display: "flex", cls: "w-full", w: 300, h: 16, children: [child] });
+  const fixed = convertInstance({ "light/A": row(label(140, "w-fixed")), "dark/A": row(label(140, "w-fixed")) }, ctx);
+  assert.equal(fixed.children[0].type, "text");
+  assert.equal(fixed.children[0].width, 140);
+  assert.equal(fixed.children[0].textGrowth, "fixed-width");
+  // A wrapper that hugs its text is just the text, sized by it.
+  const hugging = convertInstance({ "light/A": row(label(32, "")), "dark/A": row(label(32, "")) }, ctx);
+  assert.equal(hugging.children[0].width, undefined);
+});
+
 test("a flex box with no width class hugs its content; a gradient becomes a themed gradient fill", () => {
   const ctx = { index, id: "button", ...fresh() };
   const button = (from) =>
