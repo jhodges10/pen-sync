@@ -4,6 +4,14 @@
  *   node $DS/export-screen.mjs <story id> --to design/app/orders.pen          # into the open app
  *   node $DS/export-screen.mjs <story id> --to design/app/orders.pen --headless
  *   node $DS/export-screen.mjs <story id> --json                               # the node, not pushed
+ *   node $DS/export-screen.mjs --all --to design/app.pen --headless            # every source screen
+ *
+ * A repo with `source` in its config names screens, not stories: its
+ * `source.screen` command writes one screen's laid-out tree (and a PNG of the
+ * same frame, which fills the tree's `raster` boxes: pictures, thumbnails,
+ * GPU surfaces), and `source.screens` lists them for `--all`, which lays them
+ * out a row per group. Each screen's PNG is kept beside the design file, in
+ * `screens/` (`--assets` names another folder).
  *
  * Renders the story (any story: a page, a panel, a dialog) in headless
  * Chromium under each Storybook theme and converts the whole render. Each
@@ -19,17 +27,18 @@
  * `--selector` (default `#storybook-root`), `--width`/`--height` (the
  * viewport, default 1440×900), `--storybook`, `--app`, `--at x,y`.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 
-import { config, globalsParam, repo, storyThemes } from "./config.mjs";
+import { config, globalsParam, repo, source, storyThemes } from "./config.mjs";
 import { convertInstance, snapshotMatrix, variableIndex } from "./dom-to-pen.mjs";
 import { isMain } from "./main.mjs";
 import { call, openShell, parseResult } from "./pen-sync.mjs";
 import { toPencilVariables, toSnippets, themeTuple } from "./pencil-variables.mjs";
 import { iconLists, knownIcons, pickNames, renameIcons } from "./icons.mjs";
-import { instanceMatcher, libraryComponents } from "./screen.mjs";
+import { fillRasters, instanceMatcher, libraryComponents, positionals, rowLayout } from "./screen.mjs";
+import { expandIcons, screenOf, screensOf } from "./source-command.mjs";
 import { themeReady } from "./themes.mjs";
 import { EXT } from "./tokens-lib.mjs";
 
@@ -46,12 +55,15 @@ export function libraryAlias(target, library) {
   return null;
 }
 
-/** Runs in Pencil: put the screen where the last export of the story was, or right of the last screen. */
+/**
+ * Runs in Pencil: put the screen where the last export of the story was, or
+ * right of the last screen. The old one goes first: the two can share node ids.
+ */
 export const SCREEN_APPLY = `const D=JSON.parse(DS);let old=null,last=null;
 Get((n,c)=>{const m=n.metadata;if(!c.parentCtx&&m&&m.type===D.type){if(m.story===D.story&&!old)old=n;if(!last||n.x>last.x)last=n}return undefined});
 const at=old?{x:old.x,y:old.y}:D.at?D.at:last?{x:last.x+(typeof last.width==="number"?last.width:1600)+200,y:last.y}:{x:0,y:0};
 if(Object.keys(D.variables).length)SetVariables(D.variables);
-const id=Insert(document,{...D.node,...at});if(old)Delete(old.id);
+if(old)Delete(old.id);const id=Insert(document,{...D.node,...at});
 Print(JSON.stringify({screen:id,replaced:Boolean(old)}));`;
 
 const flagOf = (args) => (name) => {
@@ -59,43 +71,10 @@ const flagOf = (args) => (name) => {
   return i === -1 ? undefined : args[i + 1];
 };
 
-async function main(args) {
-  const flag = flagOf(args);
-  const [storyId] = args;
-  if (!storyId || storyId.startsWith("--"))
-    throw new Error("usage: export-screen.mjs <story id> (--to <file.pen> [--headless] | --json) [--name …]");
-  const toFlag = flag("--to");
-  const target = toFlag ? resolve(toFlag) : null;
-  const libraryPath = join(repo, config.pen);
-  const headless = args.includes("--headless");
+const slugOf = (key) => key.replace(/[^a-z0-9]+/gi, "-");
 
-  const tokens = JSON.parse(readFileSync(join(repo, config.tokens), "utf8"));
-  const themes = storyThemes.map((theme) => ({
-    ...theme,
-    pencil:
-      tokens.$extensions[EXT].themes.find((t) => t.key === theme.key)?.pencil ?? theme.pencil,
-  }));
-  const variables = toPencilVariables(tokens).variables;
-  const index = variableIndex(variables, themes, config.aliasOrder);
-
-  // The alias the target gives the library; a headless run adds the import first.
-  let alias = target ? libraryAlias(target, libraryPath) : "lib";
-  if (target && !alias) {
-    if (!headless)
-      throw new Error(
-        `${relative(repo, target)} doesn't import ${config.pen}: import it in Pencil, or run with --headless`,
-      );
-    const shell = openShell(["-i", target, "-o", target]);
-    await shell.ready;
-    await shell.send(call("import_library", { path: libraryPath }));
-    await shell.send("save()");
-    await shell.close();
-    alias = libraryAlias(target, libraryPath);
-    if (!alias) throw new Error(`importing ${config.pen} into ${relative(repo, target)} failed`);
-  }
-  const library = libraryComponents(JSON.parse(readFileSync(libraryPath, "utf8")), config.metadataPrefix);
-
-  // Render the story under each theme.
+/** A story rendered in headless Chromium under each theme: `{ key, trees, name, context }`. */
+async function renderStory(storyId, themes, flag) {
   const { chromium } = createRequire(join(repo, config.playwright))("playwright");
   const storybook = (flag("--storybook") ?? config.storybook).replace(/\/$/, "");
   const entries = (await (await fetch(`${storybook}/index.json`)).json()).entries;
@@ -147,8 +126,47 @@ async function main(args) {
   } finally {
     await browser.close();
   }
+  return {
+    key: storyId,
+    trees,
+    name: flag("--name") ?? `${story.title.split("/").pop()} / ${story.name}`,
+    context: `Storybook: ${storyId}\n${story.importPath}`,
+  };
+}
 
+/**
+ * A screen of a `source` repo, written by `source.screen` under each theme:
+ * `{ key, trees, name, context, group }`. Its PNG (the first theme's) is
+ * copied to `assets` and the tree's raster boxes are filled from it, by a
+ * path relative to the design file `target`.
+ */
+function renderSource(id, themes, { target, assets }) {
+  const trees = {};
+  let meta = null;
+  for (const theme of themes) {
+    const shot = theme === themes[0] && target ? join(assets, `${slugOf(id)}.png`) : null;
+    const screen = screenOf(source.screen, id, theme.key, repo, shot);
+    meta ??= screen;
+    let tree = expandIcons(screen.screen);
+    if (shot && screen.shot) {
+      const url = relative(dirname(target), shot).split("\\").join("/");
+      tree = fillRasters(tree, url.startsWith(".") ? url : `./${url}`);
+    }
+    trees[theme.key] = tree;
+  }
+  return {
+    key: id,
+    trees,
+    name: meta.name ?? id,
+    group: meta.group,
+    context: `${meta.context ?? ""}\nScreen: ${id}`.trim(),
+  };
+}
+
+/** A rendered screen converted: `{ screen, variables, report, summary }`. */
+function buildScreen(rendered, { themes, index, library, alias, libVariables, canonical, reuse }) {
   const report = { class: 0, value: 0, alias: 0, literal: 0, scoped: 0, warnings: [] };
+  const { trees } = rendered;
   const shapeOf = (n) =>
     n.kind === "element" ? `${n.tag}(${n.children.map(shapeOf).join(",")})` : n.kind;
   const [first] = index.themes;
@@ -157,11 +175,99 @@ async function main(args) {
       report.warnings.push(`renders differently under ${t}; drew ${first}`);
       trees[t] = trees[first];
     }
-  const slug = storyId.replace(/[^a-z0-9]+/gi, "-");
   // A paint the library already scoped to a component (`--ds-button-2`) reuses
   // that variable, with the same values, rather than minting one per screen.
-  const scoped = { byValues: new Map(), variables: {} };
-  const libVariables = JSON.parse(readFileSync(libraryPath, "utf8")).variables ?? {};
+  const scopedMap = new Map();
+  const scoped = {
+    byValues: {
+      get: (sig) => scopedMap.get(sig) ?? reuse.get(sig),
+      set: (sig, name) => scopedMap.set(sig, name),
+      get size() {
+        return scopedMap.size;
+      },
+    },
+    variables: {},
+  };
+  const node = convertInstance(trees, {
+    index,
+    id: `screen-${slugOf(rendered.key)}`,
+    scoped,
+    report,
+    slots: {},
+    instanceOf: instanceMatcher(library, { alias, report, same: (v) => canonical.get(v) ?? v }),
+  });
+  const screen = {
+    ...node,
+    // A screen is a window: what spills past its edge isn't seen.
+    clip: true,
+    name: rendered.name,
+    context: rendered.context,
+    metadata: { type: `${config.metadataPrefix}-screen`, story: rendered.key },
+  };
+  const tuples = Object.fromEntries(themes.map((t) => [t.key, themeTuple(t)]));
+  const variables = Object.fromEntries(
+    Object.entries(scoped.variables).map(([n, values]) => [
+      n,
+      {
+        type: "color",
+        value: Object.entries(values).map(([key, value]) => ({ value, theme: tuples[key] })),
+      },
+    ]),
+  );
+  // The library's scoped variables the screen reused go along with it.
+  for (const name of new Set(JSON.stringify(screen).match(/\$--ds-[\w-]+/g) ?? [])) {
+    const bare = name.slice(1);
+    if (!(bare in variables) && libVariables[bare]) variables[bare] = libVariables[bare];
+  }
+  const instances = Object.values(report.instances).reduce((a, b) => a + b, 0);
+  const drawn = Object.entries(report.drawn).sort((a, b) => b[1] - a[1]);
+  const summary =
+    `${rendered.name}: ${instances} instances of ${Object.keys(report.instances).length} components` +
+    (drawn.length ? `; drawn by hand: ${drawn.map(([id, n]) => `${id}×${n}`).join(", ")}` : "");
+  return { screen, variables, report, summary, first: trees[first] };
+}
+
+async function main(args) {
+  const flag = flagOf(args);
+  const all = args.includes("--all");
+  const ids = positionals(args);
+  if (all === Boolean(ids.length))
+    throw new Error("usage: export-screen.mjs (<story or screen id>… | --all) (--to <file.pen> [--headless] | --json) [--name …]");
+  if (all && !source?.screens) throw new Error("--all needs `source.screens` in pen-sync.config.json");
+  const toFlag = flag("--to");
+  const target = toFlag ? resolve(toFlag) : null;
+  const libraryPath = join(repo, config.pen);
+  const headless = args.includes("--headless");
+  const assets = resolve(flag("--assets") ?? (target ? join(dirname(target), "screens") : "."));
+
+  const tokens = JSON.parse(readFileSync(join(repo, config.tokens), "utf8"));
+  const themes = storyThemes.map((theme) => ({
+    ...theme,
+    pencil:
+      tokens.$extensions[EXT].themes.find((t) => t.key === theme.key)?.pencil ?? theme.pencil,
+  }));
+  const variables = toPencilVariables(tokens).variables;
+  const index = variableIndex(variables, themes, config.aliasOrder);
+
+  // The alias the target gives the library; a headless run adds the import first.
+  let alias = target ? libraryAlias(target, libraryPath) : "lib";
+  if (target && !alias) {
+    if (!headless)
+      throw new Error(
+        `${relative(repo, target)} doesn't import ${config.pen}: import it in Pencil, or run with --headless`,
+      );
+    // A new design file starts as an empty canvas.
+    const shell = openShell(existsSync(target) ? ["-i", target, "-o", target] : ["-o", target]);
+    await shell.ready;
+    await shell.send(call("import_library", { path: libraryPath }));
+    await shell.send("save()");
+    await shell.close();
+    alias = libraryAlias(target, libraryPath);
+    if (!alias) throw new Error(`importing ${config.pen} into ${relative(repo, target)} failed`);
+  }
+  const libDoc = JSON.parse(readFileSync(libraryPath, "utf8"));
+  const library = libraryComponents(libDoc, config.metadataPrefix);
+  const libVariables = libDoc.variables ?? {};
   const keyOf = (theme) => themes.find((t) => JSON.stringify(themeTuple(t)) === JSON.stringify(theme))?.key;
   const reuse = new Map();
   const canonical = new Map();
@@ -177,89 +283,86 @@ async function main(args) {
     if (!reuse.has(signature)) reuse.set(signature, name);
     canonical.set(`$${name}`, `$${reuse.get(signature)}`);
   }
-  scoped.byValues = {
-    get: (sig) => scopedMap.get(sig) ?? reuse.get(sig),
-    set: (sig, name) => scopedMap.set(sig, name),
-    get size() {
-      return scopedMap.size;
-    },
-  };
-  const scopedMap = new Map();
-  const node = convertInstance(trees, {
-    index,
-    id: `screen-${slug}`,
-    scoped,
-    report,
-    slots: {},
-    instanceOf: instanceMatcher(library, { alias, report, same: (v) => canonical.get(v) ?? v }),
-  });
-  const name = flag("--name") ?? `${story.title.split("/").pop()} / ${story.name}`;
-  const screen = {
-    ...node,
-    name,
-    context: `Storybook: ${storyId}\n${story.importPath}`,
-    metadata: { type: `${config.metadataPrefix}-screen`, story: storyId },
-  };
-  const tuples = Object.fromEntries(themes.map((t) => [t.key, themeTuple(t)]));
-  const scopedVariables = Object.fromEntries(
-    Object.entries(scoped.variables).map(([n, values]) => [
-      n,
-      {
-        type: "color",
-        value: Object.entries(values).map(([key, value]) => ({ value, theme: tuples[key] })),
-      },
-    ]),
-  );
-  // The library's scoped variables the screen reused go along with it.
-  for (const name of new Set(JSON.stringify(screen).match(/\$--ds-[\w-]+/g) ?? [])) {
-    const bare = name.slice(1);
-    if (!(bare in scopedVariables) && libVariables[bare]) scopedVariables[bare] = libVariables[bare];
-  }
-  const instances = Object.values(report.instances).reduce((a, b) => a + b, 0);
-  const drawn = Object.entries(report.drawn).sort((a, b) => b[1] - a[1]);
-  const summary =
-    `${name}: ${instances} instances of ${Object.keys(report.instances).length} components` +
-    (drawn.length ? `; drawn by hand: ${drawn.map(([id, n]) => `${id}×${n}`).join(", ")}` : "");
+  const ctx = { themes, index, library, alias, libVariables, canonical, reuse };
+
+  const keys = all ? screensOf(source.screens, repo).map((s) => s.id) : ids;
+  if (ids.length > 1 && flag("--name")) throw new Error("--name names one screen");
+  if (target) mkdirSync(assets, { recursive: true });
+  const render = (key) =>
+    source?.screen ? renderSource(key, themes, { target, assets }) : renderStory(key, themes, flag);
 
   if (!target || args.includes("--json")) {
-    console.log(JSON.stringify({ screen, variables: scopedVariables, report }, null, 2));
-    console.error(summary);
+    for (const key of keys) {
+      const built = buildScreen(await render(key), ctx);
+      console.log(JSON.stringify({ screen: built.screen, variables: built.variables, report: built.report }, null, 2));
+      console.error(built.summary);
+    }
     return;
   }
   const at = flag("--at")?.split(",").map(Number);
   const shell = openShell(headless ? ["-i", target, "-o", target] : ["-a", flag("--app") ?? "desktop", "-i", target]);
   await shell.ready;
-  // Icons by a name this Pencil knows (Lucide keeps older names as aliases).
-  const lists = iconLists(trees[first]);
-  if (lists.length) renameIcons(screen, pickNames(lists, await knownIcons(shell, lists.flat())));
-  const data = {
-    type: `${config.metadataPrefix}-screen`,
-    story: storyId,
-    node: screen,
-    variables: scopedVariables,
-    ...(at ? { at: { x: at[0], y: at[1] } } : {}),
-  };
+  let failed = 0;
   try {
-    // The screen's layers bind to the token variables, so the file needs them.
+    // The screens' layers bind to the token variables, so the file needs them.
     for (const snippet of toSnippets(tokens, 4)) {
       const result = parseResult(await shell.send(call("execute", { description: "Set token variables", input: snippet })));
       if (!result.ok) throw new Error(result.text);
     }
-    const result = parseResult(
-      await shell.send(
-        call("execute", {
-          description: `Export screen ${name}`,
-          input: `const DS=${JSON.stringify(JSON.stringify(data))};${SCREEN_APPLY}`,
-        }),
-      ),
-    );
-    if (!result.ok) throw new Error(`${result.text}\n${shell.takeErrors()}`);
+    const built = [];
+    for (const key of keys) {
+      try {
+        const rendered = await render(key);
+        built.push({ ...buildScreen(rendered, ctx), key, group: rendered.group });
+      } catch (e) {
+        failed += 1;
+        console.error(`✗ ${key}: ${e.message}`);
+      }
+    }
+    const places = all
+      ? rowLayout(built.map((b) => ({ key: b.key, group: b.group, width: b.first.w, height: b.first.h })))
+      : new Map();
+    for (const b of built) {
+      // Icons by a name this Pencil knows (Lucide keeps older names as aliases).
+      const lists = iconLists(b.first);
+      if (lists.length) renameIcons(b.screen, pickNames(lists, await knownIcons(shell, lists.flat())));
+      const place = places.get(b.key) ?? (at ? { x: at[0], y: at[1] } : null);
+      const data = {
+        type: `${config.metadataPrefix}-screen`,
+        story: b.key,
+        node: b.screen,
+        variables: b.variables,
+        ...(place ? { at: place } : {}),
+      };
+      // Pencil mints random ids, which in a large file can collide with one
+      // it has ("Another node with id … already exists"); a retry mints others.
+      let result;
+      let errors = "";
+      for (let attempt = 0; attempt < 4; attempt++) {
+        result = parseResult(
+          await shell.send(
+            call("execute", {
+              description: `Export screen ${b.screen.name}`,
+              input: `const DS=${JSON.stringify(JSON.stringify(data))};${SCREEN_APPLY}`,
+            }),
+          ),
+        );
+        errors = shell.takeErrors();
+        if (result.ok || !/already exists/.test(`${result.text}${errors}`)) break;
+      }
+      if (!result.ok) {
+        failed += 1;
+        console.error(`✗ ${b.key}: ${result.text}\n${errors}`);
+        continue;
+      }
+      console.log(`✓ ${b.summary}`);
+      for (const w of new Set(b.report.warnings)) console.error(`  ${w}`);
+    }
     if (headless || args.includes("--save")) await shell.send("save()");
-    console.log(`✓ ${summary}`);
-    for (const w of new Set(report.warnings)) console.error(`  ${w}`);
   } finally {
     await shell.close();
   }
+  if (failed) process.exitCode = 1;
 }
 
 if (isMain(import.meta.url)) await main(process.argv.slice(2));

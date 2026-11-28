@@ -18,7 +18,7 @@
         "string",
         "null"
       ],
-      "description": "The package's import name, so `@scope/pkg/…` imports count toward a component's source hash.",
+      "description": "The package's import name, so `@scope/pkg/\u2026` imports count toward a component's source hash.",
       "default": null
     },
     "registry": {
@@ -68,9 +68,13 @@
     },
     "fonts": {
       "type": "object",
-      "description": "Font variables a font loader sets outside `tokenSource` (next/font's `variable`, on `<html>`), each mapped to the family the design file knows the face by. The token export defines them so `var(--font-…)` chains resolve, and the component export records that family where the page renders the loader's generated one (`font-3319ae`).",
-      "propertyNames": { "pattern": "^--" },
-      "additionalProperties": { "type": "string" },
+      "description": "Font variables a font loader sets outside `tokenSource` (next/font's `variable`, on `<html>`), each mapped to the family the design file knows the face by. The token export defines them so `var(--font-\u2026)` chains resolve, and the component export records that family where the page renders the loader's generated one (`font-3319ae`).",
+      "propertyNames": {
+        "pattern": "^--"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
       "default": {}
     },
     "docgen": {
@@ -105,6 +109,14 @@
         "shots": {
           "type": "string",
           "description": "Writes one 2x PNG per variant into the folder `{out}`, and `storybook.json` listing them, for pen-polish. Holes: {id} {theme} {out}."
+        },
+        "screen": {
+          "type": "string",
+          "description": "Writes one screen under one theme to `{out}` as JSON: `{ name, group, context, shot, screen }`, `screen` a tree as `snapshotMatrix` records one (an element marked with `ds` and `props` becomes a library instance), `shot` a PNG of the same frame, relative to `{out}`'s folder, that fills its boxes marked `raster`. Holes: {id} {theme} {out}. For export-screen.mjs."
+        },
+        "screens": {
+          "type": "string",
+          "description": "Writes the screens `export-screen.mjs --all` exports to `{out}` as JSON: `{ screens: [{ id, name, group }] }`, a row per group. Holes: {out}."
         }
       }
     },

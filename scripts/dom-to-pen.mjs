@@ -1182,7 +1182,9 @@ export function convertInstance(trees, ctx) {
         position: round(stop.position),
       })),
     };
-    const fill = gradient ? (solid ? [solid, gradient] : gradient) : solid;
+    // A screen's pixels (`raster`, filled by export-screen from its PNG) are
+    // the box's whole look: the crop already holds its background.
+    const fill = node.image ?? (gradient ? (solid ? [solid, gradient] : gradient) : solid);
     // rounded-full computes to an enormous radius; anything past half the box is a pill.
     const captured = node;
     node = { ...node, radius: node.radius.map((r) => Math.min(r, 9999)) };
@@ -1283,6 +1285,9 @@ export function convertInstance(trees, ctx) {
       : node.textAlign === "center";
     const centres =
       centred && rawOnly && (node.w - rawOnly.w > 1 || node.h - rawOnly.h > 1);
+    // A box taller than its text holds room the text alone wouldn't (a
+    // description's fixed-height slot): it stays a frame.
+    const tall = rawOnly && typeof common.height === "number" && common.height - rawOnly.h > 1;
     if (
       parent &&
       children.length === 1 &&
@@ -1292,6 +1297,7 @@ export function convertInstance(trees, ctx) {
       !ringStroke &&
       !effects.length &&
       !centres &&
+      !tall &&
       // A field keeps its box: its width is what the value sits in.
       node.tag !== "input" &&
       node.tag !== "textarea" &&
@@ -1303,10 +1309,13 @@ export function convertInstance(trees, ctx) {
         name: role(node.slot) ?? "Label",
         ...(node.slot ? { context: node.slot } : {}),
         // A wrapper that grew (`flex-1`, or before an `ms-auto` item) passes
-        // its width on, or the text would hug and the row would close up.
+        // its width on, or the text would hug and the row would close up; so
+        // does one sized wider than its text (a form row's label column).
         ...(common.width === "fill_container"
           ? { width: "fill_container", textGrowth: "fixed-width" }
-          : {}),
+          : typeof common.width === "number" && rawOnly && common.width - rawOnly.w > 1
+            ? { width: common.width, textGrowth: "fixed-width" }
+            : {}),
       });
     }
     const flow = flowOf(node);

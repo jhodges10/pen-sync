@@ -15,9 +15,9 @@
  * its document as `source` rather than `shapes`: `expandIcons` reads it here.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /**
  * A template and its values → argv. It splits first, so a value with a space
@@ -35,14 +35,19 @@ export function commandLine(template, values) {
     );
 }
 
-/** Runs one source command; returns the JSON it wrote to `{out}`. */
-export function runForJson(template, values, repo) {
+/**
+ * Runs one source command; returns the JSON it wrote to `{out}`. `keep`, if
+ * given, sees the JSON and the folder it was written in before that goes.
+ */
+export function runForJson(template, values, repo, keep) {
   const dir = mkdtempSync(join(tmpdir(), "pen-sync-source-"));
   const out = join(dir, "out.json");
   try {
     const [command, ...args] = commandLine(template, { ...values, out });
     execFileSync(command, args, { cwd: repo, stdio: ["ignore", "ignore", "inherit"] });
-    return JSON.parse(readFileSync(out, "utf8"));
+    const json = JSON.parse(readFileSync(out, "utf8"));
+    keep?.(json, dir);
+    return json;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -172,4 +177,35 @@ export function tokensOf(perTheme) {
     }
   }
   return { resolved, roles };
+}
+
+/**
+ * `source.screens` → `[{ id, name, group }]`: every screen `--all` exports.
+ * Holes: {out}.
+ */
+export function screensOf(template, repo) {
+  const { screens } = runForJson(template, {}, repo);
+  if (!Array.isArray(screens)) throw new Error("source.screens wrote no screens");
+  return screens;
+}
+
+/**
+ * One screen under one theme from `source.screen` (holes: {id} {theme} {out}):
+ * `{ name, group, context, shot, screen }`, `screen` a tree as `snapshotMatrix`
+ * records one, whose `raster` boxes are pixels the PNG at `shot` shows (a path
+ * relative to `{out}`'s folder, or absolute). With `shotTo`, that PNG is copied
+ * there before the command's folder goes, and `shot` is then that path.
+ */
+export function screenOf(template, id, theme, repo, shotTo = null) {
+  const screen = runForJson(template, { id, theme }, repo, (json, dir) => {
+    if (!shotTo || !json.shot) return;
+    const from = isAbsolute(json.shot) ? json.shot : join(dir, json.shot);
+    if (!existsSync(from)) throw new Error(`source.screen for ${id}: no PNG at ${json.shot}`);
+    copyFileSync(from, shotTo);
+    json.shot = shotTo;
+  });
+  if (!screen.screen || screen.screen.kind !== "element")
+    throw new Error(`source.screen for ${id} wrote no screen`);
+  if (!shotTo) screen.shot = null;
+  return screen;
 }

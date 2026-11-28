@@ -108,6 +108,9 @@ const NEUTRAL = {
   fill: "#00000000",
   stroke: "#00000000",
   strokeWidth: 0,
+  // Where a stroke sits means nothing without one: a borderless element still
+  // fits a component drawn with an inner border.
+  strokeAlignment: "inner",
   effect: [],
   opacity: 1,
   cornerRadius: 0,
@@ -130,8 +133,11 @@ const NEUTRAL = {
  * overridden. `same` names component-scoped variables with equal values by one
  * name (`$--ds-button-4` and `$--ds-dialog-1` are the same paint).
  */
-function diffProps(layer, drawn, same = (v) => v) {
+function diffProps(layer, drawn, same = (v) => v, { root = false } = {}) {
   const out = {};
+  // An absolute layer's place is part of its look (a slider's knob, a
+  // playhead): below the root, its x and y are compared like any property.
+  const placed = !root && (layer.layoutPosition === "absolute" || drawn.layoutPosition === "absolute");
   // One effect is stored bare or as a one-item list; both are the same.
   const json = (v) =>
     JSON.stringify(
@@ -139,7 +145,7 @@ function diffProps(layer, drawn, same = (v) => v) {
       (_k, x) => (typeof x === "string" ? same(x) : x),
     );
   for (const key of new Set([...Object.keys(layer), ...Object.keys(drawn)])) {
-    if (SKIP.has(key)) continue;
+    if (SKIP.has(key) && !(placed && (key === "x" || key === "y"))) continue;
     if (json(layer[key]) === json(drawn[key])) continue;
     // Unset is the default: `layout: "horizontal"` against no layout is no change.
     if (layer[key] === undefined && key in NEUTRAL && json(drawn[key]) === json(NEUTRAL[key])) continue;
@@ -151,6 +157,22 @@ function diffProps(layer, drawn, same = (v) => v) {
   }
   return out;
 }
+
+/** A frame of paths and nothing else: an icon's vectors. */
+const isVector = (n) =>
+  n.type === "frame" && (n.children?.length ?? 0) > 0 && n.children.every((k) => k.type === "path");
+
+/** A layer tree without its ids and placement, to compare. */
+const stripIds = (n) => {
+  const { id: _id, x: _x, y: _y, layoutPosition: _lp, ...rest } = n;
+  return rest.children ? { ...rest, children: rest.children.map(stripIds) } : rest;
+};
+
+/** A layer tree to copy in over a component's: its own ids go, its placement stays. */
+const withoutIds = (n) => {
+  const { id: _id, ...rest } = n;
+  return rest.children ? { ...rest, children: rest.children.map(withoutIds) } : rest;
+};
 
 /**
  * `drawn` (an element converted with every layer drawn, named by
@@ -178,7 +200,7 @@ export function matchInstance(candidate, drawn, { alias, slotChildren = (l) => l
     };
   }
   if (tree.type !== drawn.type) return null;
-  const root = diffProps(tree, drawn, same);
+  const root = diffProps(tree, drawn, same, { root: true });
   if (!root) return null;
   // A paint that isn't a token (a literal, a component-scoped variable) is a
   // restyle, the costly kind of override; a size or a text is cheap.
@@ -194,38 +216,69 @@ export function matchInstance(candidate, drawn, { alias, slotChildren = (l) => l
     );
   let cost = costOf(root);
   const descendants = {};
+  // A layer whose subtree doesn't line up (a list of another length shifts
+  // every name after it) is overridden whole: the instance stays an instance.
+  // Only below the root: an element whose own layers differ is another thing.
+  const size = (n) => 1 + (n.children ?? []).reduce((sum, k) => sum + size(k), 0);
+  const replace = (child, other) => {
+    descendants[key(child.id)] = { ...withoutIds(other), type: other.type };
+    cost += 3 + size(other);
+  };
   const align = (layer, mine) => {
     const kids = mine.children ?? [];
     const byName = new Map(kids.map((k) => [k.name, k]));
+    const named = new Set((layer.children ?? []).map((c) => c.name));
     const used = new Set();
-    for (const child of layer.children ?? []) {
-      const other = byName.get(child.name);
+    (layer.children ?? []).forEach((child, at) => {
+      // No layer of its name: the element's layer in its place, of its type,
+      // unless that one has a name of the component's own.
+      const other =
+        byName.get(child.name) ??
+        (kids[at] && !used.has(kids[at]) && !named.has(kids[at].name) && kids[at].type === child.type ? kids[at] : null);
       if (!other) {
         if (child.enabled !== false) {
           descendants[key(child.id)] = { enabled: false };
           cost += 1;
         }
-        continue;
+        return;
       }
       used.add(other);
       if (child.slot) {
-        const size = diffProps({ ...child, children: undefined }, { ...other, children: undefined }, same) ?? {};
-        descendants[key(child.id)] = { ...size, children: slotChildren(other) };
-        continue;
+        const box = diffProps({ ...child, children: undefined }, { ...other, children: undefined }, same) ?? {};
+        descendants[key(child.id)] = { ...box, children: slotChildren(other) };
+        return;
       }
       if (child.type === "ref") {
-        if (other.type !== "ref" || other.ref !== child.ref) cost += 4;
-        continue;
+        if (other.type === "ref") {
+          if (other.ref !== child.ref) cost += 4;
+          return;
+        }
+        // A nested component the element draws with its own content (a
+        // strip's cards): the element's layer, not the library's sample.
+        replace(child, other);
+        return;
       }
-      if (child.type !== other.type) return false;
-      const diff = diffProps(child, other, same);
-      if (!diff) return false;
-      if (Object.keys(diff).length) {
+      // A glyph is content: another icon has other paths, so the element's
+      // vectors replace the component's whole rather than failing to line up.
+      if (isVector(child) && isVector(other)) {
+        if (JSON.stringify(stripIds(child)) !== JSON.stringify(stripIds(other))) {
+          descendants[key(child.id)] = { ...withoutIds(other), type: other.type };
+          cost += 2;
+        }
+        return;
+      }
+      const before = { keys: new Set(Object.keys(descendants)), cost };
+      const diff = child.type === other.type ? diffProps(child, other, same) : null;
+      if (diff && Object.keys(diff).length) {
         descendants[key(child.id)] = diff;
         cost += costOf(diff);
       }
-      if (!align(child, other)) return false;
-    }
+      if (diff && align(child, other)) return;
+      // Undo what the failed alignment wrote, then take the layer whole.
+      for (const k of Object.keys(descendants)) if (!before.keys.has(k)) delete descendants[k];
+      cost = before.cost;
+      replace(child, other);
+    });
     return kids.every((k) => used.has(k));
   };
   if (!align(tree, drawn)) return null;
@@ -297,4 +350,62 @@ export function instanceMatcher(library, { alias, report, same }) {
     report.instances[node.ds] = (report.instances[node.ds] ?? 0) + 1;
     return matchInstance(best.candidate, drawn, { alias, same, slotChildren }).node;
   };
+}
+
+// The flags that take a value; every other `--` flag stands alone.
+const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets"]);
+
+/** The arguments that aren't flags or a flag's value: the ids to export. */
+export function positionals(args) {
+  return args.filter((a, i) => !a.startsWith("--") && !(i > 0 && VALUED.has(args[i - 1])));
+}
+
+
+/**
+ * The image fill that shows box `node` cut out of a screenshot of the whole
+ * screen (`url`, `size` its width and height in the tree's units): Pencil's
+ * crop transform maps the image's 0..1 coordinates into the box's.
+ */
+export function cropFill(node, size, url) {
+  const r = (v) => Math.round(v * 1e6) / 1e6;
+  return {
+    type: "image",
+    enabled: true,
+    url,
+    mode: "stretch",
+    transform: [r(size.w / node.w), 0, 0, r(size.h / node.h), r(-node.x / node.w), r(-node.y / node.h)],
+  };
+}
+
+/** `tree` with each `raster` box given `image`, its crop of the screen's PNG at `url`. */
+export function fillRasters(tree, url) {
+  const size = { w: tree.w, h: tree.h };
+  const walk = (n) => {
+    const out = n.children ? { ...n, children: n.children.map(walk) } : { ...n };
+    if (n.raster && n.w > 0 && n.h > 0) out.image = cropFill(n, size, url);
+    return out;
+  };
+  return walk(tree);
+}
+
+/**
+ * Where `--all` puts screens that weren't exported before: a row per group in
+ * the order the groups first appear, left to right, `gap` apart.
+ */
+export function rowLayout(items, gap = 200) {
+  const groups = [];
+  for (const it of items) if (!groups.includes(it.group ?? "")) groups.push(it.group ?? "");
+  const at = new Map();
+  let y = 0;
+  for (const g of groups) {
+    let x = 0;
+    let tallest = 0;
+    for (const it of items.filter((i) => (i.group ?? "") === g)) {
+      at.set(it.key, { x, y });
+      x += it.width + gap;
+      tallest = Math.max(tallest, it.height);
+    }
+    y += tallest + gap * 2;
+  }
+  return at;
 }
