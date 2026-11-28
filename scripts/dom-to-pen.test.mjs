@@ -364,6 +364,11 @@ test("a fixed-width wrapper around one text keeps its width as the text's", () =
   assert.equal(fixed.children[0].type, "text");
   assert.equal(fixed.children[0].width, 140);
   assert.equal(fixed.children[0].textGrowth, "fixed-width");
+  // A box taller than its text keeps that room as a frame.
+  const tallBox = element({ display: "flex", direction: "column", cls: "w-full h-fixed", w: 300, h: 54, children: [{ kind: "text", content: "No registry pinned.", x: 0, y: 0, w: 120, h: 16, color: "#ffffff", font: "x", size: 12, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none" }] });
+  const tall = convertInstance({ "light/A": row(tallBox), "dark/A": row(tallBox) }, ctx);
+  assert.equal(tall.children[0].type, "frame");
+  assert.equal(tall.children[0].height, 54);
   // A wrapper that hugs its text is just the text, sized by it.
   const hugging = convertInstance({ "light/A": row(label(32, "")), "dark/A": row(label(32, "")) }, ctx);
   assert.equal(hugging.children[0].width, undefined);

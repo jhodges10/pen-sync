@@ -55,12 +55,15 @@ export function libraryAlias(target, library) {
   return null;
 }
 
-/** Runs in Pencil: put the screen where the last export of the story was, or right of the last screen. */
+/**
+ * Runs in Pencil: put the screen where the last export of the story was, or
+ * right of the last screen. The old one goes first: the two can share node ids.
+ */
 export const SCREEN_APPLY = `const D=JSON.parse(DS);let old=null,last=null;
 Get((n,c)=>{const m=n.metadata;if(!c.parentCtx&&m&&m.type===D.type){if(m.story===D.story&&!old)old=n;if(!last||n.x>last.x)last=n}return undefined});
 const at=old?{x:old.x,y:old.y}:D.at?D.at:last?{x:last.x+(typeof last.width==="number"?last.width:1600)+200,y:last.y}:{x:0,y:0};
 if(Object.keys(D.variables).length)SetVariables(D.variables);
-const id=Insert(document,{...D.node,...at});if(old)Delete(old.id);
+if(old)Delete(old.id);const id=Insert(document,{...D.node,...at});
 Print(JSON.stringify({screen:id,replaced:Boolean(old)}));`;
 
 const flagOf = (args) => (name) => {
@@ -195,6 +198,8 @@ function buildScreen(rendered, { themes, index, library, alias, libVariables, ca
   });
   const screen = {
     ...node,
+    // A screen is a window: what spills past its edge isn't seen.
+    clip: true,
     name: rendered.name,
     context: rendered.context,
     metadata: { type: `${config.metadataPrefix}-screen`, story: rendered.key },
@@ -329,17 +334,25 @@ async function main(args) {
         variables: b.variables,
         ...(place ? { at: place } : {}),
       };
-      const result = parseResult(
-        await shell.send(
-          call("execute", {
-            description: `Export screen ${b.screen.name}`,
-            input: `const DS=${JSON.stringify(JSON.stringify(data))};${SCREEN_APPLY}`,
-          }),
-        ),
-      );
+      // Pencil mints random ids, which in a large file can collide with one
+      // it has ("Another node with id … already exists"); a retry mints others.
+      let result;
+      let errors = "";
+      for (let attempt = 0; attempt < 4; attempt++) {
+        result = parseResult(
+          await shell.send(
+            call("execute", {
+              description: `Export screen ${b.screen.name}`,
+              input: `const DS=${JSON.stringify(JSON.stringify(data))};${SCREEN_APPLY}`,
+            }),
+          ),
+        );
+        errors = shell.takeErrors();
+        if (result.ok || !/already exists/.test(`${result.text}${errors}`)) break;
+      }
       if (!result.ok) {
         failed += 1;
-        console.error(`✗ ${b.key}: ${result.text}\n${shell.takeErrors()}`);
+        console.error(`✗ ${b.key}: ${result.text}\n${errors}`);
         continue;
       }
       console.log(`✓ ${b.summary}`);

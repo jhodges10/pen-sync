@@ -1285,6 +1285,9 @@ export function convertInstance(trees, ctx) {
       : node.textAlign === "center";
     const centres =
       centred && rawOnly && (node.w - rawOnly.w > 1 || node.h - rawOnly.h > 1);
+    // A box taller than its text holds room the text alone wouldn't (a
+    // description's fixed-height slot): it stays a frame.
+    const tall = rawOnly && typeof common.height === "number" && common.height - rawOnly.h > 1;
     if (
       parent &&
       children.length === 1 &&
@@ -1294,6 +1297,7 @@ export function convertInstance(trees, ctx) {
       !ringStroke &&
       !effects.length &&
       !centres &&
+      !tall &&
       // A field keeps its box: its width is what the value sits in.
       node.tag !== "input" &&
       node.tag !== "textarea" &&

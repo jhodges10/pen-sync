@@ -139,6 +139,162 @@ describe("matchInstance", () => {
     assert.equal(node.strokeAlignment, undefined);
   });
 
+  test("another icon's paths replace the component's glyph whole", () => {
+    const glyph = (...ds) => ({
+      type: "frame",
+      name: "svg",
+      layout: "none",
+      width: 13,
+      height: 13,
+      children: ds.map((d, i) => ({ type: "path", name: i ? `Path ${i + 1}` : "Path", geometry: d, x: 0, y: 0 })),
+    });
+    const lib2 = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "I0",
+            name: "IconButton/Default",
+            reusable: true,
+            context: "w.iconButton()\nsrc/icon_button.zig\nMatrix: x\nVariant: (default)",
+            metadata: { type: "ds", id: "icon-button", variant: {}, base: true },
+            children: [{ ...glyph("M1 1"), id: "G" }],
+          },
+        ],
+      },
+      "ds",
+    );
+    const drawn = { type: "frame", name: "icon-button", children: [glyph("M5 12h14", "M12 5v14")] };
+    const { node, cost } = matchInstance(lib2["icon-button"][0], drawn, { alias: "u" });
+    assert.equal(node.descendants["u:G"].type, "frame");
+    assert.deepEqual(
+      node.descendants["u:G"].children.map((k) => k.geometry),
+      ["M5 12h14", "M12 5v14"],
+    );
+    assert.equal(cost, 2);
+    // The same glyph needs no override.
+    assert.equal(matchInstance(lib2["icon-button"][0], { type: "frame", name: "icon-button", children: [glyph("M1 1")] }, { alias: "u" }).node.descendants, undefined);
+  });
+
+  test("a list of another length is overridden whole, and the layers after it still line up", () => {
+    const cap = (id, text) => ({ type: "frame", ...(id ? { id } : {}), name: "Cap", children: [{ type: "text", ...(id ? { id: id + "t" } : {}), name: "Key", content: text }] });
+    const lib3 = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "R0",
+            name: "ShortcutRow/Default",
+            reusable: true,
+            context: "w.shortcutRow()\nsrc/shortcut_row.zig\nMatrix: x\nVariant: (default)",
+            metadata: { type: "ds", id: "shortcut-row", variant: {}, base: true },
+            children: [
+              { type: "text", id: "L", name: "Label", content: "Play" },
+              { type: "frame", id: "K", name: "Container 2", children: [{ ...cap("C1", "Space"), name: "Container 3" }] },
+              { type: "rectangle", id: "U", name: "Container 4", width: 52, height: 1 },
+            ],
+          },
+        ],
+      },
+      "ds",
+    );
+    const drawn = {
+      type: "frame",
+      name: "shortcut-row",
+      children: [
+        { type: "text", name: "Label", content: "Blade" },
+        { type: "frame", name: "Container 2", children: [{ ...cap(null, "⌘"), name: "Container 3" }, { ...cap(null, "B"), name: "Container 4" }] },
+        { type: "rectangle", name: "Container 5", width: 52, height: 1 },
+      ],
+    };
+    const { node } = matchInstance(lib3["shortcut-row"][0], drawn, { alias: "u" });
+    assert.equal(node.descendants["u:L"].content, "Blade");
+    // The keys' list is the element's, whole, its layers placed as they were.
+    assert.equal(node.descendants["u:K"].type, "frame");
+    assert.equal(node.descendants["u:K"].children.length, 2);
+    assert.equal(node.descendants["u:C1"], undefined, "no override left inside the replaced layer");
+    // The underline after it is still the component's, by its place.
+    assert.equal(node.descendants["u:U"], undefined);
+  });
+
+  test("an absolute layer's place is overridden; the instance's own place isn't a diff", () => {
+    const lib4 = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "S0",
+            name: "Slider/0",
+            reusable: true,
+            context: "w.slider()\nsrc/controls.zig\nMatrix: x\nVariant: value=0",
+            metadata: { type: "ds", id: "slider", variant: {}, base: true },
+            layout: "none",
+            children: [{ type: "rectangle", id: "K", name: "Knob", layoutPosition: "absolute", x: 0, y: 2, width: 12, height: 12 }],
+          },
+        ],
+      },
+      "ds",
+    );
+    const drawn = { type: "frame", name: "slider", layout: "none", x: 40, y: 9, children: [{ type: "rectangle", name: "Knob", layoutPosition: "absolute", x: 88, y: 2, width: 12, height: 12 }] };
+    const { node } = matchInstance(lib4.slider[0], drawn, { alias: "u" });
+    assert.deepEqual(node.descendants, { "u:K": { x: 88 } });
+    assert.equal(node.x, 40);
+  });
+
+  test("a layer copied in keeps its layers' placement (an overlay stays absolute)", () => {
+    const lib6 = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "P0",
+            name: "Card/Default",
+            reusable: true,
+            context: "w.card()\nsrc/card.zig\nMatrix: x\nVariant: (default)",
+            metadata: { type: "ds", id: "card", variant: {}, base: true },
+            children: [{ type: "frame", id: "TH", name: "Thumb", children: [{ type: "text", id: "TX", name: "Label", content: "x" }] }],
+          },
+        ],
+      },
+      "ds",
+    );
+    const thumb = {
+      type: "frame",
+      name: "Thumb",
+      children: [
+        { type: "rectangle", name: "Picture", width: 112, height: 54 },
+        { type: "rectangle", name: "Plate", layoutPosition: "absolute", x: 0, y: 0, width: 112, height: 54 },
+      ],
+    };
+    const { node } = matchInstance(lib6.card[0], { type: "frame", name: "card", children: [thumb] }, { alias: "u" });
+    const copied = node.descendants["u:TH"];
+    assert.equal(copied.children[1].layoutPosition, "absolute");
+    assert.equal(copied.children[1].x, 0);
+  });
+
+  test("a nested component the element draws plainly takes the element's content", () => {
+    const lib5 = libraryComponents(
+      {
+        children: [
+          {
+            type: "frame",
+            id: "T0",
+            name: "Strip/Default",
+            reusable: true,
+            context: "w.strip()\nsrc/strip.zig\nMatrix: x\nVariant: (default)",
+            metadata: { type: "ds", id: "strip", variant: {}, base: true },
+            children: [{ type: "ref", id: "N", ref: "CARD", name: "Card" }],
+          },
+        ],
+      },
+      "ds",
+    );
+    const card = { type: "frame", name: "Card", children: [{ type: "text", name: "Label", content: "Shot 3" }] };
+    const { node } = matchInstance(lib5.strip[0], { type: "frame", name: "strip", children: [card] }, { alias: "u" });
+    assert.equal(node.descendants["u:N"].type, "frame");
+    assert.equal(node.descendants["u:N"].children[0].content, "Shot 3");
+  });
+
   test("the matcher picks the variant with the fewest overrides", () => {
     const report = {};
     const match = instanceMatcher(lib, { alias: "u", report });
