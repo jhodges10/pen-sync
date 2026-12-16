@@ -1041,7 +1041,9 @@ export function convertInstance(trees, ctx) {
       let prev = null;
       for (const c of node.children) {
         if (c.position === "absolute" || c.position === "fixed") continue;
-        if (c.position === "sticky" && prev && c.y < prev.y + prev.h - 0.5) c.floats = true;
+        // So does a box with no size (a scroll sentinel): it draws nothing.
+        if (c.kind === "element" && c.w === 0 && c.h === 0) c.floats = true;
+        else if (c.position === "sticky" && prev && c.y < prev.y + prev.h - 0.5) c.floats = true;
         else prev = c;
       }
       const kids = node.children.filter(
