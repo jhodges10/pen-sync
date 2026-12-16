@@ -91,11 +91,15 @@ export function toPencilVariables(doc) {
   for (const step of ownSpacing ? [] : SPACING_STEPS) {
     variables[`--spacing-${step}`] = { type: "number", value: step * 4 };
   }
-  const family = (list) =>
-    list
+  // A family the design tool can't draw (`system-ui`) takes its stand-in.
+  const standIns = doc.$extensions?.[EXT]?.fontStandIns ?? {};
+  const family = (list) => {
+    const first = list
       .split(",")[0]
       .trim()
       .replace(/^["']|["']$/g, "");
+    return standIns[first] ?? first;
+  };
   for (const [name, token] of Object.entries(doc.fontFamily ?? {})) {
     variables[name] = themed(
       "string",
@@ -108,7 +112,7 @@ export function toPencilVariables(doc) {
   const parts = ({ fontFamily, fontSize, fontWeight, lineHeight, letterSpacing }) => {
     const size = px(fontSize);
     return {
-      font: fontFamily,
+      font: family(fontFamily),
       size,
       weight: String(fontWeight),
       leading: lineHeight,

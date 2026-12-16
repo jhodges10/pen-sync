@@ -125,6 +125,18 @@ async function renderStory(storyId, themes, flag) {
           ),
         selector,
       );
+      // A story's play function (fill a form, pick an option) runs after the
+      // first render: the screen is the state it leaves the story in.
+      await page
+        .waitForFunction(
+          () => {
+            const phase = window.__STORYBOOK_PREVIEW__?.currentRender?.phase;
+            return !phase || ["played", "completed", "finished", "errored", "aborted"].includes(phase);
+          },
+          null,
+          { timeout: 30_000 },
+        )
+        .catch(() => console.warn(`  ${storyId}: its play function still runs after 30 s; drew it as it was`));
       // A story that pins its own theme (`globals: { designTheme: "hodges" }`)
       // never renders the others: draw it under the themes it does render.
       const ready = await page
@@ -341,7 +353,7 @@ async function main(args) {
       tokens.$extensions[EXT].themes.find((t) => t.key === theme.key)?.pencil ?? theme.pencil,
   }));
   const variables = toPencilVariables(tokens).variables;
-  const index = variableIndex(variables, themes, config.aliasOrder);
+  const index = variableIndex(variables, themes, config.aliasOrder, tokens.$extensions[EXT].fontStandIns);
 
   // The alias the target gives the library; a headless run adds the import first.
   let alias = target ? libraryAlias(target, libraryPath) : "lib";

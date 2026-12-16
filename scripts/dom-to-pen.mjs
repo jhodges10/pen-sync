@@ -76,8 +76,22 @@ export function snapshotMatrix({
   const hidden = (el, style) =>
     style.display === "none" ||
     style.visibility === "hidden" ||
+    // A transparent box (a closed menu fading out) draws nothing.
+    Number(style.opacity) === 0 ||
+    // A closed <details> renders only its summary.
+    (el.parentElement?.tagName === "DETAILS" &&
+      !el.parentElement.open &&
+      el.tagName !== "SUMMARY") ||
     (el.tagName === "INPUT" &&
-      /^(checkbox|radio|hidden|range)$/.test(el.getAttribute("type") || "")) ||
+      /^(hidden|range)$/.test(el.getAttribute("type") || "")) ||
+    // A checkbox or radio a custom control covers is hidden by opacity, a
+    // tiny box or the clip below; a native one shows.
+    (el.tagName === "INPUT" &&
+      /^(checkbox|radio)$/.test(el.getAttribute("type") || "") &&
+      ((style.appearance === "none" &&
+        !hex(style.backgroundColor) &&
+        !px(style.borderTopWidth)) ||
+        el.getBoundingClientRect().width < 4)) ||
     // Visually hidden (sr-only, Base UI's hidden inputs): clipped away.
     (/^(absolute|fixed)$/.test(style.position) &&
       (style.clip !== "auto" || /inset\(50%\)/.test(style.clipPath)));
@@ -304,6 +318,18 @@ export function snapshotMatrix({
         const shown = probe.getBoundingClientRect();
         rect = { left: shown.left, top: rect.top, width: Math.min(right, shown.right + canvas.measureText("…").width) - shown.left, height: rect.height };
       }
+      // A range's box runs from its first line's glyphs to its last's, short
+      // of the line boxes CSS stacks: size the text by its lines, so a box
+      // around it is exactly as tall as it is and can hug it.
+      const leading = px(style.lineHeight);
+      if (leading > 0) {
+        const lines = [...range.getClientRects()].filter((r) => r.width > 0);
+        const tops = new Set(lines.map((r) => Math.round(r.top + r.height / 2)));
+        const count = Math.max(1, [...tops].filter((t, i, all) => !all.slice(0, i).some((u) => Math.abs(u - t) < leading / 2)).length);
+        const glyph = lines[0]?.height ?? rect.height;
+        const top = rect.top - Math.max(0, (leading - glyph) / 2);
+        rect = { left: rect.left, top, width: rect.width, height: count * leading };
+      }
       return {
         kind: "text",
         content,
@@ -367,7 +393,7 @@ export function snapshotMatrix({
         }
       }
     };
-    if (!children.length) collect(el, style);
+    if (!children.length && el.tagName !== "SELECT") collect(el, style);
     // A same-origin iframe (an email body) draws its document: its body, placed
     // where the frame's content box is.
     if (el.tagName === "IFRAME") {
@@ -386,9 +412,29 @@ export function snapshotMatrix({
     // A field's value (or, empty, its placeholder) is text the DOM keeps out of
     // its child nodes; it sits in the content box, vertically centred.
     // (A 1px input is a form's hidden mirror of a custom control; skip it.)
+    // A select shows its chosen option's label, not every option.
+    const chosen =
+      el.tagName === "SELECT" ? (el.options[el.selectedIndex]?.text ?? "") : null;
+    // A date field shows its value in the locale's form, or the format.
+    const dated =
+      el.tagName === "INPUT" && el.type === "date"
+        ? el.value
+          ? new Date(`${el.value}T00:00:00Z`).toLocaleDateString("en-US", {
+              month: "2-digit",
+              day: "2-digit",
+              year: "numeric",
+              timeZone: "UTC",
+            })
+          : "mm/dd/yyyy"
+        : null;
+    // A checkbox's or radio's value ("on") is never shown.
+    const valueShown =
+      el.tagName !== "INPUT" ||
+      !/^(checkbox|radio|file|color|range|hidden|button|submit|reset|image)$/.test(el.type);
     if (
-      (el.tagName === "INPUT" || el.tagName === "TEXTAREA") &&
-      (el.value || el.placeholder) &&
+      valueShown &&
+      (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || chosen) &&
+      (dated || chosen || el.value || el.placeholder) &&
       r.width > 2 &&
       r.height > 2
     ) {
@@ -400,18 +446,18 @@ export function snapshotMatrix({
           : px(style.lineHeight);
       const inner = r.height - pad("Top") - pad("Bottom");
       const top =
-        el.tagName === "INPUT"
+        el.tagName !== "TEXTAREA"
           ? r.top + pad("Top") + Math.max(0, (inner - lineHeight) / 2)
           : r.top + pad("Top");
       children.push({
         kind: "text",
-        content: el.value || el.placeholder,
+        content: dated || chosen || el.value || el.placeholder,
         x: round(r.left + pad("Left") - origin.left),
         y: round(top - origin.top),
         w: round(r.width - pad("Left") - pad("Right")),
         h: round(Math.min(inner, lineHeight)),
         color: hex(
-          el.value ? style.color : getComputedStyle(el, "::placeholder").color,
+          chosen || el.value || dated ? style.color : getComputedStyle(el, "::placeholder").color,
         ),
         font: family(style.fontFamily),
         size: px(style.fontSize),
@@ -421,6 +467,40 @@ export function snapshotMatrix({
           style.letterSpacing === "normal" ? 0 : px(style.letterSpacing),
         transform: style.textTransform,
       });
+    }
+    // A list item's marker (`list-disc`, `list-decimal`) is drawn by the
+    // browser outside the DOM: a text to the item's left, out of its flow.
+    const MARKERS = { disc: "•", circle: "◦", square: "▪" };
+    if (style.display === "list-item" && style.listStyleType !== "none") {
+      const size = px(style.fontSize);
+      const lineHeight =
+        style.lineHeight === "normal" ? size * 1.2 : px(style.lineHeight);
+      const items = [...el.parentElement.children].filter(
+        (c) => getComputedStyle(c).display === "list-item",
+      );
+      const content =
+        MARKERS[style.listStyleType] ??
+        (/decimal/.test(style.listStyleType)
+          ? `${(el.parentElement.start || 1) + items.indexOf(el)}.`
+          : null);
+      const inside = style.listStylePosition === "inside";
+      if (content)
+        children.unshift({
+          kind: "text",
+          content,
+          position: inside ? "static" : "absolute",
+          x: round(r.left + px(style.paddingLeft) - origin.left - (inside ? 0 : size * (content.length > 1 ? 1.4 : 1))),
+          y: round(r.top + px(style.paddingTop) - origin.top),
+          w: round(size * (content.length > 1 ? 1.2 : 0.6)),
+          h: round(lineHeight),
+          color: hex(getComputedStyle(el, "::marker").color || style.color),
+          font: family(style.fontFamily),
+          size,
+          weight: style.fontWeight,
+          lineHeight: style.lineHeight === "normal" ? null : px(style.lineHeight),
+          letterSpacing: 0,
+          transform: "none",
+        });
     }
     const sides = ["Top", "Right", "Bottom", "Left"];
     const moved = (style) => {
@@ -441,11 +521,24 @@ export function snapshotMatrix({
     };
     // Pencil frames don't wrap: a wrapping flex row the browser broke into
     // several lines becomes a column of those lines, each a row of its own.
+    // A grid of several columns is rows of cells the same way; cells of equal
+    // tracks (`grid-cols-4`, `1fr`) share their row as fill_container does.
+    const tracks = /grid/.test(style.display)
+      ? style.gridTemplateColumns.split(/\s+/).map(px).filter(Boolean)
+      : [];
+    const grid = tracks.length > 1;
     const wraps =
-      /flex/.test(style.display) &&
-      style.flexWrap !== "nowrap" &&
-      !style.flexDirection.startsWith("column");
+      grid ||
+      (/flex/.test(style.display) &&
+        style.flexWrap !== "nowrap" &&
+        !style.flexDirection.startsWith("column"));
     const flowing = children.filter((c) => c.position !== "absolute");
+    // A cell is as wide as its track: equal tracks share the row
+    // (fill_container), others keep the width they were laid out at.
+    if (grid) {
+      const even = tracks.every((t) => Math.abs(t - tracks[0]) <= 1);
+      for (const child of flowing) child.cell = even ? "fill" : "track";
+    }
     const lines = [];
     if (wraps)
       for (const child of flowing) {
@@ -463,6 +556,12 @@ export function snapshotMatrix({
             bottom: child.y + child.h,
           });
       }
+    // A row the grid doesn't fill (three options in two columns) leaves its
+    // last track empty: its cells keep their track's width, not the row's.
+    if (grid)
+      for (const line of lines)
+        if (line.kids.length < tracks.length)
+          for (const kid of line.kids) kid.cell = "track";
     if (lines.length > 1) {
       const columnGap = px(style.columnGap);
       // Every line a browser breaks a flex row into spans the container's
@@ -491,12 +590,14 @@ export function snapshotMatrix({
           w: round(right - left),
           h: round(l.bottom - l.top),
           display: "flex",
+          ...(grid ? { grid: true } : {}),
           position: "static",
           direction: "row",
           gap: [columnGap, columnGap],
           padding: [0, 0, 0, 0],
           justify: style.justifyContent,
-          align: style.alignItems,
+          // A grid's cells stretch across their row by default.
+          align: grid && style.alignItems === "normal" ? "stretch" : style.alignItems,
           textAlign: "start",
           bg: null,
           gradient: null,
@@ -540,16 +641,18 @@ export function snapshotMatrix({
         : {}),
       cls: el.getAttribute("class") || "",
       ...box(r, origin),
-      display: style.display,
+      // A grid is drawn as a flex box: one row of cells, or a column of rows.
+      display: grid ? "flex" : style.display,
+      ...(grid ? { grid: true } : {}),
       position: style.position,
-      direction: wrapped ? "column" : style.flexDirection,
+      direction: wrapped ? "column" : grid ? "row" : style.flexDirection,
       gap: wrapped
         ? [px(style.rowGap), px(style.rowGap)]
         : [px(style.rowGap), px(style.columnGap)],
       padding: sides.map((s) => px(style[`padding${s}`])),
       justify: wrapped ? "flex-start" : style.justifyContent,
       // Its lines span it (see `rows`), as the browser's flex lines do.
-      align: wrapped ? "stretch" : style.alignItems,
+      align: wrapped || (grid && style.alignItems === "normal") ? "stretch" : style.alignItems,
       textAlign: style.textAlign,
       bg: hex(style.backgroundColor),
       gradient: gradient(style.backgroundImage),
@@ -564,6 +667,10 @@ export function snapshotMatrix({
         ? { rotation: angle, natural: [el.offsetWidth, el.offsetHeight] }
         : {}),
       ...(Number(style.order) ? { order: Number(style.order) } : {}),
+      // `line-clamp-*`: Pencil can't clamp, so the box follows its text.
+      ...(style.webkitLineClamp && style.webkitLineClamp !== "none"
+        ? { clamp: Number(style.webkitLineClamp) }
+        : {}),
       // A switch's thumb is moved by `translate-x-*` (the `translate`
       // property in Tailwind 4, or a transform): its box is where the
       // browser drew it, not where the flex row puts it.
@@ -578,9 +685,23 @@ export function snapshotMatrix({
         : {}),
       opacity: Number(style.opacity),
       // A scroll box clips too: the story renders it at rest, scrolled to the top.
-      clip: [style.overflowX, style.overflowY].some((o) => o !== "visible"),
+      clip:
+        [style.overflowX, style.overflowY].some((o) => o !== "visible") &&
+        !(style.webkitLineClamp && style.webkitLineClamp !== "none"),
       shadows: shadows(style.boxShadow),
       children,
+      // A native checkbox or radio paints nothing CSS reports: draw the box
+      // the browser does, filled with the accent color once checked.
+      ...(el.tagName === "INPUT" &&
+      /^(checkbox|radio)$/.test(el.type) &&
+      style.appearance !== "none" &&
+      !hex(style.backgroundColor)
+        ? {
+            bg: el.checked ? hex(style.accentColor === "auto" ? "#0075ff" : style.accentColor) : "#ffffff",
+            border: el.checked ? { widths: [0, 0, 0, 0], colors: [null, null, null, null] } : { widths: [1, 1, 1, 1], colors: Array(4).fill("#767676") },
+            radius: Array(4).fill(el.type === "radio" ? round(r.width / 2) : 2),
+          }
+        : {}),
     };
   };
   // A component that is an icon (Spinner is Lucide's loader) is a frame
@@ -596,6 +717,17 @@ export function snapshotMatrix({
   if (screen) {
     const el = document.querySelector(screen);
     const tree = el ? rootNode(el) : null;
+    // A page paints its background on `body` or `html`, outside the root: the
+    // screen takes the nearest one, or it shows the canvas through.
+    if (tree && !tree.bg && !tree.gradient)
+      for (let up = el.parentElement; up; up = up.parentElement) {
+        const bg = hex(getComputedStyle(up).backgroundColor);
+        if (bg) {
+          tree.bg = bg;
+          break;
+        }
+      }
+    if (tree && !tree.bg && !tree.gradient) tree.bg = "#ffffff";
     probe.remove();
     return { screen: tree };
   }
@@ -662,6 +794,7 @@ export function variableIndex(
   variables,
   themes,
   aliasOrder = DEFAULT_ALIAS_ORDER,
+  fontStandIns = {},
 ) {
   const same = (a, b) =>
     Object.keys({ ...a, ...b }).every((axis) => a[axis] === b[axis]);
@@ -694,6 +827,7 @@ export function variableIndex(
     fonts,
     themes: themes.map((t) => t.key),
     aliasRank: aliasRanker(aliasOrder),
+    fontStandIns: fontStandIns ?? {},
   };
 }
 
@@ -741,7 +875,10 @@ const primaryFamily = (css) =>
 export function bindFont(families, index) {
   const [first] = index.themes;
   const primary = Object.fromEntries(
-    index.themes.map((t) => [t, primaryFamily(families[t] ?? families[first])]),
+    index.themes.map((t) => {
+      const family = primaryFamily(families[t] ?? families[first]);
+      return [t, index.fontStandIns?.[family] ?? family];
+    }),
   );
   const rank = index.aliasRank ?? aliasRanker(DEFAULT_ALIAS_ORDER);
   const best = (list) =>
@@ -815,17 +952,21 @@ export function convertInstance(trees, ctx) {
   const { index, id, scoped, report, slots = {} } = ctx;
   // A flex item's `order` (`order-last`) moves it in the row; Pencil has only
   // the child order, so put the children where the browser draws them.
-  const ordered = (node) =>
-    node.kind === "element"
-      ? {
-          ...node,
-          children: node.children
-            .map(ordered)
-            .map((child, i) => [child, i])
-            .sort(([a, i], [b, j]) => (a.order ?? 0) - (b.order ?? 0) || i - j)
-            .map(([child]) => child),
-        }
-      : node;
+  // A reversed flex box (`flex-col-reverse`) draws its children last first.
+  const ordered = (node) => {
+    if (node.kind !== "element") return node;
+    const reversed = isFlex(node) && /-reverse$/.test(node.direction);
+    const children = node.children
+      .map(ordered)
+      .map((child, i) => [child, reversed ? -i : i])
+      .sort(([a, i], [b, j]) => (a.order ?? 0) - (b.order ?? 0) || i - j)
+      .map(([child]) => child);
+    return {
+      ...node,
+      ...(reversed ? { direction: node.direction.replace(/-reverse$/, "") } : {}),
+      children,
+    };
+  };
   trees = Object.fromEntries(
     Object.entries(trees).map(([theme, tree]) => [theme, ordered(tree)]),
   );
@@ -895,22 +1036,39 @@ export function convertInstance(trees, ctx) {
         layout: node.direction.startsWith("column") ? "vertical" : "horizontal",
       };
     } else {
+      // A sticky box laid over the one before it (a fade at the foot of a
+      // scroll region, `-mt-8`) floats over the flow as an absolute one does.
+      let prev = null;
+      for (const c of node.children) {
+        if (c.position === "absolute" || c.position === "fixed") continue;
+        // So does a box with no size (a scroll sentinel): it draws nothing.
+        if (c.kind === "element" && c.w === 0 && c.h === 0) c.floats = true;
+        else if (c.position === "sticky" && prev && c.y < prev.y + prev.h - 0.5) c.floats = true;
+        else prev = c;
+      }
       const kids = node.children.filter(
-        (c) => c.position !== "absolute" && c.position !== "fixed",
+        (c) => c.position !== "absolute" && c.position !== "fixed" && !c.floats,
       );
       const gaps = kids
         .slice(1)
         .map((c, i) => round(c.y - (kids[i].y + kids[i].h)));
-      if (
-        kids.length > 0 &&
-        gaps.every((g) => g >= -0.5 && Math.abs(g - gaps[0]) <= 1)
-      ) {
+      // Uneven gaps (a heading's margin, then a paragraph's) still stack: the
+      // smallest is the layout's gap, and a spacer makes up each larger one.
+      if (kids.length > 0 && gaps.every((g) => g >= -0.5)) {
+        const least = Math.max(0, Math.min(...gaps));
+        const extra = new Map(
+          kids
+            .slice(1)
+            .map((c, i) => [c, round(gaps[i] - least)])
+            .filter(([, more]) => more > 1),
+        );
         const [bt, , bb, bl] = node.border.widths;
         const last = kids.at(-1);
         const inset = (v) => Math.max(0, round(v));
         flow = {
           layout: "vertical",
-          gap: inset(gaps[0] ?? 0),
+          gap: inset(gaps.length ? least : 0),
+          ...(extra.size ? { extra } : {}),
           padding: [
             inset(kids[0].y - node.y - bt),
             node.padding[1],
@@ -934,6 +1092,9 @@ export function convertInstance(trees, ctx) {
   // container's width, which is the width it was captured at.
   const hugsWidth = (node, parent) =>
     isFlex(node) &&
+    // A grid's width is its tracks', not its content's, and so is a cell's.
+    !node.grid &&
+    !node.cell &&
     (Boolean(parent) || node.display === "inline-flex") &&
     node.children.length > 0 &&
     !String(node.cls)
@@ -1003,6 +1164,23 @@ export function convertInstance(trees, ctx) {
       : { type: "frame", name: "Spacer", width: "fill_container", height: 1 };
   // `flex-1`/`grow` takes the free space along a flex parent's main axis, as
   // `fill_container` does along a Pencil frame's: the axis it fills, or null.
+  // Its flowing children span its content box top to bottom, none grows into
+  // it, and none fills its height: the box is as tall as what it holds.
+  const hugsContent = (node) => {
+    if (node.clamp) return true;
+    const flowing = node.children.filter(
+      (c) => c.position !== "absolute" && c.position !== "fixed" && !c.floats,
+    );
+    if (!flowing.length || flowing.some((c) => grows(c, node) === "height"))
+      return false;
+    const inner = {
+      top: node.y + node.padding[0] + node.border.widths[0],
+      bottom: node.y + node.h - node.padding[2] - node.border.widths[2],
+    };
+    const first = Math.min(...flowing.map((c) => c.y));
+    const last = Math.max(...flowing.map((c) => c.y + c.h));
+    return Math.abs(first - inner.top) <= 1 && Math.abs(last - inner.bottom) <= 1;
+  };
   const grows = (node, parent) =>
     parent &&
     isFlex(parent) &&
@@ -1014,6 +1192,7 @@ export function convertInstance(trees, ctx) {
     (String(node.cls)
       .split(/\s+/)
       .some((c) => /^(flex-1|flex-auto|grow)$/.test(c)) ||
+      (node.cell === "fill" && parent.grid) ||
       pushedOn(node, parent))
       ? parent.direction.startsWith("column")
         ? "height"
@@ -1056,7 +1235,7 @@ export function convertInstance(trees, ctx) {
 
   const place = (node, parent, { at, ...out }) =>
     parent &&
-    (!flowOf(parent) || node.position === "absolute" || node.translated)
+    (!flowOf(parent) || node.position === "absolute" || node.floats || node.translated)
       ? {
           ...out,
           ...(flowOf(parent) ? { layoutPosition: "absolute" } : {}),
@@ -1257,6 +1436,9 @@ export function convertInstance(trees, ctx) {
         [...ancestors, node.cls],
         below,
       );
+      const more = flowOf(node)?.extra?.get(child);
+      if (more)
+        return [{ type: "frame", name: "Spacer", width: 1, height: more }, converted];
       return spacerBefore(child, node)
         ? [spacer(node), converted]
         : [converted];
@@ -1365,7 +1547,13 @@ export function convertInstance(trees, ctx) {
         // A wrapper that grew (`flex-1`, or before an `ms-auto` item) passes
         // its width on, or the text would hug and the row would close up; so
         // does one sized wider than its text (a form row's label column).
-        ...(common.width === "fill_container"
+        // One line the wrapper only just holds stays one line: Pencil's
+        // face can run a little wider than the browser's and would wrap it.
+        ...(rawOnly &&
+        rawOnly.h <= (rawOnly.lineHeight || rawOnly.size * 1.4) * 1.5 &&
+        Math.abs(node.w - rawOnly.w) <= 2
+          ? {}
+          : common.width === "fill_container"
           ? { width: "fill_container", textGrowth: "fixed-width" }
           : typeof common.width === "number" && rawOnly && common.width - rawOnly.w > 1
             ? { width: common.width, textGrowth: "fixed-width" }
@@ -1377,9 +1565,21 @@ export function convertInstance(trees, ctx) {
     const gap =
       flow?.gap ??
       (node.direction.startsWith("column") ? node.gap[0] : node.gap[1]);
+    // A box that hugs a child filling it would be as wide as nothing (Pencil
+    // gives a fill child no room in a hugging box): it keeps its width.
+    const fillsHug =
+      common.width === undefined &&
+      children.some((c) => c.width === "fill_container");
     return place(node, parent, {
       type: "frame",
       ...common,
+      ...(fillsHug ? { width: node.w } : {}),
+      // A box exactly as tall as its content hugs it: Pencil can wrap a
+      // text onto another line than the browser did (another face for
+      // `system-ui`, other metrics), and a fixed height would let it overflow.
+      ...(flow && typeof common.height === "number" && hugsContent(node)
+        ? { height: `fit_content(${node.h})` }
+        : {}),
       ...(flow
         ? {
             layout: flow.layout,

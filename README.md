@@ -253,7 +253,11 @@ before in a row per group; one exported before stays where a designer moved it.
   variable needs config `fonts`, mapping each variable to the family the design file knows
   (`{ "--font-brand": "Brand Sans" }`). The token export then resolves `var(--font-brand)`
   chains, and the component export records `Brand Sans` where the page drew the generated
-  face. The design file still needs those faces in its own fonts.
+  face. The design file still needs those faces in its own fonts. A family Pencil can't draw
+  (`system-ui`, `-apple-system`, `ui-monospace`) falls back to a wider face, so text wraps
+  where the browser's doesn't: config `fontStandIns` names the family drawn instead
+  (`{ "system-ui": "Inter" }`). The token export records the map, and the font variables
+  and every exported text take the stand-in.
 - **Push:** `pen-sync.mjs` drives `pen interactive`, connected to the desktop app (`-a
   desktop`) or headless on the file. It stores the apply step once and sends one `execute`
   per component.
