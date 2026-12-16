@@ -377,7 +377,7 @@ test("a fixed-width wrapper around one text keeps its width as the text's", () =
 test("a grid's equal cells fill their row, and a reversed flex box keeps the browser's order", () => {
   const ctx = { index, id: "tiers", ...fresh() };
   const text = (content, x, y) => ({ kind: "text", content, x, y, w: 40, h: 20, color: "#ffffff", font: "x", size: 14, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none" });
-  const cell = (x, label) => element({ display: "flex", direction: "column", cell: true, x, w: 100, h: 20, children: [text(label, x, 0)] });
+  const cell = (x, label) => element({ display: "flex", direction: "column", cell: "fill", x, w: 100, h: 20, children: [text(label, x, 0)] });
   const tiers = element({ display: "flex", grid: true, cls: "grid grid-cols-3", direction: "row", align: "stretch", gap: [0, 8], w: 316, h: 20, children: [cell(0, "1"), cell(108, "2"), cell(216, "3")] });
   const grid = convertInstance({ "light/A": tiers, "dark/A": tiers }, ctx);
   assert.equal(grid.width, 316);

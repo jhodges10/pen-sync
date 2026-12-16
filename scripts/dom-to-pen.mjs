@@ -76,8 +76,22 @@ export function snapshotMatrix({
   const hidden = (el, style) =>
     style.display === "none" ||
     style.visibility === "hidden" ||
+    // A transparent box (a closed menu fading out) draws nothing.
+    Number(style.opacity) === 0 ||
+    // A closed <details> renders only its summary.
+    (el.parentElement?.tagName === "DETAILS" &&
+      !el.parentElement.open &&
+      el.tagName !== "SUMMARY") ||
     (el.tagName === "INPUT" &&
-      /^(checkbox|radio|hidden|range)$/.test(el.getAttribute("type") || "")) ||
+      /^(hidden|range)$/.test(el.getAttribute("type") || "")) ||
+    // A checkbox or radio a custom control covers is hidden by opacity, a
+    // tiny box or the clip below; a native one shows.
+    (el.tagName === "INPUT" &&
+      /^(checkbox|radio)$/.test(el.getAttribute("type") || "") &&
+      ((style.appearance === "none" &&
+        !hex(style.backgroundColor) &&
+        !px(style.borderTopWidth)) ||
+        el.getBoundingClientRect().width < 4)) ||
     // Visually hidden (sr-only, Base UI's hidden inputs): clipped away.
     (/^(absolute|fixed)$/.test(style.position) &&
       (style.clip !== "auto" || /inset\(50%\)/.test(style.clipPath)));
@@ -502,8 +516,12 @@ export function snapshotMatrix({
         style.flexWrap !== "nowrap" &&
         !style.flexDirection.startsWith("column"));
     const flowing = children.filter((c) => c.position !== "absolute");
-    if (grid && tracks.every((t) => Math.abs(t - tracks[0]) <= 1))
-      for (const child of flowing) child.cell = true;
+    // A cell is as wide as its track: equal tracks share the row
+    // (fill_container), others keep the width they were laid out at.
+    if (grid) {
+      const even = tracks.every((t) => Math.abs(t - tracks[0]) <= 1);
+      for (const child of flowing) child.cell = even ? "fill" : "track";
+    }
     const lines = [];
     if (wraps)
       for (const child of flowing) {
@@ -521,6 +539,12 @@ export function snapshotMatrix({
             bottom: child.y + child.h,
           });
       }
+    // A row the grid doesn't fill (three options in two columns) leaves its
+    // last track empty: its cells keep their track's width, not the row's.
+    if (grid)
+      for (const line of lines)
+        if (line.kids.length < tracks.length)
+          for (const kid of line.kids) kid.cell = "track";
     if (lines.length > 1) {
       const columnGap = px(style.columnGap);
       // Every line a browser breaks a flex row into spans the container's
@@ -1035,8 +1059,9 @@ export function convertInstance(trees, ctx) {
   // container's width, which is the width it was captured at.
   const hugsWidth = (node, parent) =>
     isFlex(node) &&
-    // A grid's width is its tracks', not its content's.
+    // A grid's width is its tracks', not its content's, and so is a cell's.
     !node.grid &&
+    !node.cell &&
     (Boolean(parent) || node.display === "inline-flex") &&
     node.children.length > 0 &&
     !String(node.cls)
@@ -1133,7 +1158,7 @@ export function convertInstance(trees, ctx) {
     (String(node.cls)
       .split(/\s+/)
       .some((c) => /^(flex-1|flex-auto|grow)$/.test(c)) ||
-      (node.cell && parent.grid) ||
+      (node.cell === "fill" && parent.grid) ||
       pushedOn(node, parent))
       ? parent.direction.startsWith("column")
         ? "height"
@@ -1488,7 +1513,13 @@ export function convertInstance(trees, ctx) {
         // A wrapper that grew (`flex-1`, or before an `ms-auto` item) passes
         // its width on, or the text would hug and the row would close up; so
         // does one sized wider than its text (a form row's label column).
-        ...(common.width === "fill_container"
+        // One line the wrapper only just holds stays one line: Pencil's
+        // face can run a little wider than the browser's and would wrap it.
+        ...(rawOnly &&
+        rawOnly.h <= (rawOnly.lineHeight || rawOnly.size * 1.4) * 1.5 &&
+        Math.abs(node.w - rawOnly.w) <= 2
+          ? {}
+          : common.width === "fill_container"
           ? { width: "fill_container", textGrowth: "fixed-width" }
           : typeof common.width === "number" && rawOnly && common.width - rawOnly.w > 1
             ? { width: common.width, textGrowth: "fixed-width" }
@@ -1500,9 +1531,15 @@ export function convertInstance(trees, ctx) {
     const gap =
       flow?.gap ??
       (node.direction.startsWith("column") ? node.gap[0] : node.gap[1]);
+    // A box that hugs a child filling it would be as wide as nothing (Pencil
+    // gives a fill child no room in a hugging box): it keeps its width.
+    const fillsHug =
+      common.width === undefined &&
+      children.some((c) => c.width === "fill_container");
     return place(node, parent, {
       type: "frame",
       ...common,
+      ...(fillsHug ? { width: node.w } : {}),
       // A box exactly as tall as its content hugs it: Pencil can wrap a
       // text onto another line than the browser did (another face for
       // `system-ui`, other metrics), and a fixed height would let it overflow.
