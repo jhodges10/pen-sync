@@ -28,7 +28,7 @@
  * viewport, default 1440×900), `--storybook`, `--app`, `--at x,y`.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 
@@ -373,6 +373,25 @@ async function main(args) {
   // A story's pictures (product photos, logos), saved once each beside the
   // design file under `assets`, by content, so a re-export reuses the file.
   const pictures = new Map();
+  // A picture the app already ships (its `public/` folder, served by
+  // Storybook's static dirs) is referenced where it lives, not copied.
+  let shipped = null;
+  const shippedFile = (digest) => {
+    if (!shipped) {
+      shipped = new Map();
+      const walk = (dir) => {
+        if (!existsSync(dir)) return;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const path = join(dir, entry.name);
+          if (entry.isDirectory()) walk(path);
+          else if (/\.(png|jpe?g|webp|gif|avif)$/i.test(entry.name))
+            shipped.set(createHash("sha1").update(readFileSync(path)).digest("hex"), path);
+        }
+      };
+      walk(join(repo, config.package, "public"));
+    }
+    return shipped.get(digest) ?? null;
+  };
   const EXTS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg", "image/avif": "avif" };
   const savePicture = (src) => {
     if (!pictures.has(src))
@@ -386,8 +405,12 @@ async function main(args) {
             const ext = EXTS[type];
             if (!ext) return null;
             const bytes = Buffer.from(await response.arrayBuffer());
-            const file = join(assets, `${createHash("sha1").update(bytes).digest("hex").slice(0, 16)}.${ext}`);
-            if (!existsSync(file)) writeFileSync(file, bytes);
+            const digest = createHash("sha1").update(bytes).digest("hex");
+            let file = shippedFile(digest);
+            if (!file) {
+              file = join(assets, `${digest.slice(0, 16)}.${ext}`);
+              if (!existsSync(file)) writeFileSync(file, bytes);
+            }
             const url = relative(dirname(target), file).split("\\").join("/");
             return url.startsWith(".") ? url : `./${url}`;
           } catch {
