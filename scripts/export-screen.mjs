@@ -137,6 +137,9 @@ async function renderStory(storyId, themes, flag) {
           { timeout: 30_000 },
         )
         .catch(() => console.warn(`  ${storyId}: its play function still runs after 30 s; drew it as it was`));
+      // A play function that clicked far down the page left it scrolled: a
+      // screen is the page from its top, where a sticky header sits.
+      await page.evaluate(() => window.scrollTo(0, 0));
       // A story that pins its own theme (`globals: { designTheme: "hodges" }`)
       // never renders the others: draw it under the themes it does render.
       const ready = await page

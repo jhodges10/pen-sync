@@ -338,6 +338,7 @@ export function snapshotMatrix({
         font: family(style.fontFamily),
         size: px(style.fontSize),
         weight: style.fontWeight,
+        ...(/^(italic|oblique)/.test(style.fontStyle) ? { italic: true } : {}),
         lineHeight: style.lineHeight === "normal" ? null : px(style.lineHeight),
         letterSpacing:
           style.letterSpacing === "normal" ? 0 : px(style.letterSpacing),
@@ -462,6 +463,7 @@ export function snapshotMatrix({
         font: family(style.fontFamily),
         size: px(style.fontSize),
         weight: style.fontWeight,
+        ...(/^(italic|oblique)/.test(style.fontStyle) ? { italic: true } : {}),
         lineHeight: style.lineHeight === "normal" ? null : px(style.lineHeight),
         letterSpacing:
           style.letterSpacing === "normal" ? 0 : px(style.letterSpacing),
@@ -497,6 +499,7 @@ export function snapshotMatrix({
           font: family(style.fontFamily),
           size,
           weight: style.fontWeight,
+        ...(/^(italic|oblique)/.test(style.fontStyle) ? { italic: true } : {}),
           lineHeight: style.lineHeight === "normal" ? null : px(style.lineHeight),
           letterSpacing: 0,
           transform: "none",
@@ -519,6 +522,21 @@ export function snapshotMatrix({
         : [];
       return auto.length ? { autoMargin: auto } : {};
     };
+    // Which edges of its box an absolute child is pinned to (`right-3
+    // bottom-3`): the computed-value map still says "auto" for a free side.
+    // The used values getComputedStyle gives can't tell.
+    const pins = (el, style) => {
+      const map = el.computedStyleMap?.();
+      if (!map || style.position !== "absolute") return {};
+      const set = (side) => {
+        const v = String(map.get(side));
+        return v !== "auto" && v !== "";
+      };
+      const axis = (start, end) =>
+        set(start) && set(end) ? "both" : set(end) ? "end" : "start";
+      const pin = { x: axis("left", "right"), y: axis("top", "bottom") };
+      return pin.x === "start" && pin.y === "start" ? {} : { pin };
+    };
     // Pencil frames don't wrap: a wrapping flex row the browser broke into
     // several lines becomes a column of those lines, each a row of its own.
     // A grid of several columns is rows of cells the same way; cells of equal
@@ -538,6 +556,60 @@ export function snapshotMatrix({
     if (grid) {
       const even = tracks.every((t) => Math.abs(t - tracks[0]) <= 1);
       for (const child of flowing) child.cell = even ? "fill" : "track";
+      // A cell narrower than its track (`justify-self-end` on a header's
+      // actions in a `1fr auto 1fr` grid) sits in a box as wide as the track,
+      // aligned there as the browser placed it, so it keeps its side.
+      if (!even) {
+        const gap = px(style.columnGap);
+        let start = round(
+          r.left - origin.left + px(style.borderLeftWidth) + px(style.paddingLeft),
+        );
+        const starts = tracks.map((t) => {
+          const at = start;
+          start += t + gap;
+          return at;
+        });
+        for (const child of flowing) {
+          const k = starts.findIndex(
+            (s, i) => child.x >= s - 1 && child.x + child.w <= s + tracks[i] + 1,
+          );
+          if (k === -1 || child.w >= tracks[k] - 1) continue;
+          const lead = child.x - starts[k];
+          const trail = starts[k] + tracks[k] - (child.x + child.w);
+          const justify =
+            Math.abs(lead - trail) <= 1 ? "center" : lead < trail ? "flex-start" : "flex-end";
+          const cell = {
+            kind: "element",
+            tag: "div",
+            slot: null,
+            cls: "",
+            x: starts[k],
+            y: child.y,
+            w: round(tracks[k]),
+            h: child.h,
+            display: "flex",
+            position: "static",
+            direction: "row",
+            gap: [0, 0],
+            padding: [0, 0, 0, 0],
+            justify,
+            align: "center",
+            textAlign: "start",
+            bg: null,
+            gradient: null,
+            border: { widths: [0, 0, 0, 0], colors: [null, null, null, null] },
+            radius: [0, 0, 0, 0],
+            opacity: 1,
+            clip: false,
+            shadows: [],
+            cell: "track",
+            children: [child],
+          };
+          delete child.cell;
+          children[children.indexOf(child)] = cell;
+          flowing[flowing.indexOf(child)] = cell;
+        }
+      }
     }
     const lines = [];
     if (wraps)
@@ -678,6 +750,11 @@ export function snapshotMatrix({
       // `ml-auto`/`mt-auto`: computed margins are used lengths, so read the
       // computed-value map, where an auto margin is still "auto".
       ...autoMargins(el),
+      ...pins(el, style),
+      // Its place in the stack among overlapping siblings.
+      ...(style.position !== "static" && style.zIndex !== "auto" && Number(style.zIndex)
+        ? { z: Number(style.zIndex) }
+        : {}),
       // A loaded picture: export-screen saves it beside the design file and
       // fills the box with it, fitted as `object-fit` fits it.
       ...(el.tagName === "IMG" && el.complete && el.naturalWidth > 0
@@ -1032,9 +1109,23 @@ export function convertInstance(trees, ctx) {
     if (flows.has(node)) return flows.get(node);
     let flow = null;
     if (isFlex(node)) {
-      flow = {
-        layout: node.direction.startsWith("column") ? "vertical" : "horizontal",
-      };
+      const column = node.direction.startsWith("column");
+      flow = { layout: column ? "vertical" : "horizontal" };
+      // Children spaced by their margins (`mr-7` on each slide) rather than
+      // `gap`: an even space between them is the layout's gap.
+      const cssGap = column ? node.gap[0] : node.gap[1];
+      const kids = node.children
+        .filter((c) => c.position !== "absolute" && c.position !== "fixed")
+        .sort((a, b) => (column ? a.y - b.y : a.x - b.x));
+      if (!cssGap && kids.length > 1 && !/^space-/.test(node.justify ?? "")) {
+        const spaces = kids
+          .slice(1)
+          .map((c, i) =>
+            column ? c.y - (kids[i].y + kids[i].h) : c.x - (kids[i].x + kids[i].w),
+          );
+        const least = Math.min(...spaces);
+        if (least > 1 && Math.max(...spaces) - least <= 1) flow.gap = round(least);
+      }
     } else {
       // A sticky box laid over the one before it (a fade at the foot of a
       // scroll region, `-mt-8`) floats over the flow as an absolute one does.
@@ -1049,6 +1140,35 @@ export function convertInstance(trees, ctx) {
       const kids = node.children.filter(
         (c) => c.position !== "absolute" && c.position !== "fixed" && !c.floats,
       );
+      // Every child laid over the box, one of them pinned to its end (a price
+      // card at `right-2 bottom-2`): Pencil can't pin a layer to an edge, so
+      // that one flows in a layout that aligns it there, the box's padding its
+      // inset, and it follows the edge when the box is resized. The rest stay
+      // where they are.
+      const pinned = node.children.filter(
+        (c) => c.position === "absolute" && (c.pin?.x === "end" || c.pin?.y === "end"),
+      );
+      if (!kids.length && pinned.length === 1) {
+        const c = pinned[0];
+        const [bt, br, bb, bl] = node.border.widths;
+        const inset = (v) => Math.max(0, round(v));
+        const endX = c.pin.x === "end";
+        const endY = c.pin.y === "end";
+        flow = {
+          layout: "vertical",
+          pinned: c,
+          justifyContent: endY ? "end" : "start",
+          alignItems: endX ? "end" : "start",
+          padding: [
+            endY ? 0 : inset(c.y - node.y - bt),
+            endX ? inset(node.x + node.w - br - c.x - c.w) : 0,
+            endY ? inset(node.y + node.h - bb - c.y - c.h) : 0,
+            endX ? 0 : inset(c.x - node.x - bl),
+          ],
+        };
+        flows.set(node, flow);
+        return flow;
+      }
       const gaps = kids
         .slice(1)
         .map((c, i) => round(c.y - (kids[i].y + kids[i].h)));
@@ -1179,6 +1299,19 @@ export function convertInstance(trees, ctx) {
     };
     const first = Math.min(...flowing.map((c) => c.y));
     const last = Math.max(...flowing.map((c) => c.y + c.h));
+    // A column that spreads its children (`justify-between`) reaches both
+    // edges by the space it hands out: it is that tall, not its content.
+    if (
+      isFlex(node) &&
+      node.direction.startsWith("column") &&
+      /^space-/.test(node.justify ?? "") &&
+      flowing.length > 1
+    ) {
+      const used =
+        flowing.reduce((sum, c) => sum + c.h, 0) +
+        (node.gap?.[0] || 0) * (flowing.length - 1);
+      if (inner.bottom - inner.top - used > 1) return false;
+    }
     return Math.abs(first - inner.top) <= 1 && Math.abs(last - inner.bottom) <= 1;
   };
   const grows = (node, parent) =>
@@ -1235,7 +1368,13 @@ export function convertInstance(trees, ctx) {
 
   const place = (node, parent, { at, ...out }) =>
     parent &&
-    (!flowOf(parent) || node.position === "absolute" || node.floats || node.translated)
+    flowOf(parent)?.pinned !== (originals.get(node) ?? node) &&
+    (!flowOf(parent) ||
+      node.position === "absolute" ||
+      // A fixed layer (a search overlay's backdrop) is out of the flow too.
+      node.position === "fixed" ||
+      node.floats ||
+      node.translated)
       ? {
           ...out,
           ...(flowOf(parent) ? { layoutPosition: "absolute" } : {}),
@@ -1305,6 +1444,7 @@ export function convertInstance(trees, ctx) {
         ),
         fontSize: node.size,
         fontWeight: String(node.weight),
+        ...(node.italic ? { fontStyle: "italic" } : {}),
         ...(lineHeight ? { lineHeight } : {}),
         ...(node.letterSpacing ? { letterSpacing: node.letterSpacing } : {}),
       });
@@ -1443,6 +1583,20 @@ export function convertInstance(trees, ctx) {
         ? [spacer(node), converted]
         : [converted];
     });
+    // Layers laid over each other paint in `z-index` order, as the browser
+    // stacks them (a sticky header at `z-[100]` over a hero pulled up under
+    // it): Pencil paints later children on top.
+    if (
+      !flowOf(node) &&
+      children.length === node.children.length &&
+      node.children.some((c) => c.z)
+    ) {
+      const stacked = node.children
+        .map((c, i) => ({ z: c.z ?? 0, i, layer: children[i] }))
+        .sort((a, b) => a.z - b.z || a.i - b.i)
+        .map((c) => c.layer);
+      children.splice(0, children.length, ...stacked);
+    }
     // A ring (`ring-1`, focus rings) is a shadow with spread and nothing else:
     // a border that takes no space. Pencil draws it as a stroke, inside for an
     // inset ring and outside otherwise, when the box has no border of its own.
@@ -1597,10 +1751,14 @@ export function convertInstance(trees, ctx) {
                       : [top, right, bottom, left],
                 }
               : {}),
-            ...(JUSTIFY[node.justify]
-              ? { justifyContent: JUSTIFY[node.justify] }
-              : {}),
-            ...(ALIGN[node.align]
+            ...(flow.pinned
+              ? { justifyContent: flow.justifyContent, alignItems: flow.alignItems }
+              : JUSTIFY[node.justify]
+                ? { justifyContent: JUSTIFY[node.justify] }
+                : {}),
+            ...(flow.pinned
+              ? {}
+              : ALIGN[node.align]
               ? { alignItems: ALIGN[node.align] }
               : !isFlex(node) && node.textAlign === "center"
                 ? { alignItems: "center" }
