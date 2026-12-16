@@ -1,3 +1,9 @@
+## v0.7.0 (2026-12-16)
+
+### Feat
+
+- export screens onto the pages of pen.dev documents, closer to the render (#4)
+
 ## v0.6.0 (2026-11-28)
 
 ### Feat
