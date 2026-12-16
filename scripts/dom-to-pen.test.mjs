@@ -1176,3 +1176,60 @@ describe("bindFont", () => {
     );
   });
 });
+
+describe("layout the browser sets with margins, insets and stacking", () => {
+  const text = (content, x, y, extra = {}) => ({ kind: "text", content, x, y, w: 120, h: 20, color: "#ffffff", font: "x", size: 14, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none", ...extra });
+
+  test("a column that spreads its children keeps its height instead of hugging them", () => {
+    const column = element({ display: "flex", direction: "column", justify: "space-between", cls: "w-full", w: 300, h: 400, children: [text("Made for moments", 0, 0), text("Meet the winners", 0, 380)] });
+    const out = convertInstance({ "light/A": column }, { index, id: "story", ...fresh() });
+    assert.equal(out.height, 400);
+    assert.equal(out.justifyContent, "space_between");
+  });
+
+  test("slides spaced by their margins get that space as the row's gap", () => {
+    const slide = (x) => element({ display: "block", x, w: 100, h: 50, bg: "#ffffff" });
+    const track = element({ display: "flex", direction: "row", cls: "w-full", w: 356, h: 50, children: [slide(0), slide(128), slide(256)] });
+    const out = convertInstance({ "light/A": track }, { index, id: "shelf", ...fresh() });
+    assert.equal(out.layout, "horizontal");
+    assert.equal(out.gap, 28);
+  });
+
+  test("a child pinned to the bottom-right follows that corner when the box is resized", () => {
+    const badge = element({ display: "flex", position: "absolute", pin: { x: "end", y: "end" }, x: 140, y: 150, w: 52, h: 42, bg: "#062372" });
+    const photo = element({ display: "block", position: "absolute", x: 20, y: 20, w: 160, h: 160 });
+    const well = element({ display: "block", position: "relative", cls: "w-full", w: 200, h: 200, children: [photo, badge] });
+    const out = convertInstance({ "light/A": well }, { index, id: "card-well", ...fresh() });
+    assert.equal(out.layout, "vertical");
+    assert.equal(out.justifyContent, "end");
+    assert.equal(out.alignItems, "end");
+    assert.deepEqual(out.padding, [0, 8, 8, 0]);
+    const [drawnPhoto, drawnBadge] = out.children;
+    assert.equal(drawnPhoto.layoutPosition, "absolute");
+    assert.equal(drawnBadge.layoutPosition, undefined);
+  });
+
+  test("italic text stays italic", () => {
+    const caption = element({ display: "block", w: 120, h: 20, children: [text("From the Hodges archives", 0, 0, { italic: true })] });
+    const out = convertInstance({ "light/A": caption }, { index, id: "caption", ...fresh() });
+    const find = (n) => (n.type === "text" ? n : (n.children ?? []).map(find).find(Boolean));
+    assert.equal(find(out).fontStyle, "italic");
+  });
+
+  test("overlapping layers paint in z-index order: a sticky header stays over the hero", () => {
+    const header = element({ display: "block", position: "sticky", z: 100, x: 0, y: 0, w: 400, h: 72, bg: "#062372" });
+    const main = element({ display: "block", position: "relative", z: 10, x: 0, y: 0, w: 400, h: 300, bg: "#ffffff" });
+    const page = element({ display: "block", w: 400, h: 300, children: [header, main] });
+    const out = convertInstance({ "light/A": page }, { index, id: "page", ...fresh() });
+    assert.deepEqual(out.children.map((c) => c.height), [300, 72]);
+  });
+
+  test("a fixed layer (a search overlay's backdrop) stays out of its parent's flow", () => {
+    const button = element({ display: "flex", x: 0, y: 0, w: 40, h: 40, bg: "#ffffff" });
+    const backdrop = element({ display: "block", position: "fixed", x: -1200, y: 0, w: 1600, h: 1120 });
+    const wrapper = element({ display: "flex", direction: "column", w: 40, h: 40, children: [button, backdrop] });
+    const out = convertInstance({ "light/A": wrapper }, { index, id: "search", ...fresh() });
+    assert.equal(out.children[1].layoutPosition, "absolute");
+    assert.equal(out.children[0].layoutPosition, undefined);
+  });
+});
