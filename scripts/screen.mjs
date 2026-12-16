@@ -377,6 +377,23 @@ export function cropFill(node, size, url) {
   };
 }
 
+/**
+ * `tree` with each picture (`src`, an `<img>` the story loaded) given `image`,
+ * a fill of the file `save(src)` wrote beside the design file (its relative
+ * URL, or null when it couldn't be fetched).
+ */
+export async function fillPictures(tree, save) {
+  const walk = async (n) => {
+    const out = n.children ? { ...n, children: await Promise.all(n.children.map(walk)) } : { ...n };
+    if (n.src && n.w > 0 && n.h > 0) {
+      const url = await save(n.src);
+      if (url) out.image = { type: "image", enabled: true, url, mode: n.fit === "contain" || n.fit === "scale-down" ? "contain" : n.fit === "fill" ? "stretch" : "cover" };
+    }
+    return out;
+  };
+  return walk(tree);
+}
+
 /** `tree` with each `raster` box given `image`, its crop of the screen's PNG at `url`. */
 export function fillRasters(tree, url) {
   const size = { w: tree.w, h: tree.h };

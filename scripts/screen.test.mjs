@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import {
   applyOverrides,
   cropFill,
+  fillPictures,
   fillRasters,
   instanceMatcher,
   libraryComponents,
@@ -400,4 +401,30 @@ describe("native screens", () => {
     assert.deepEqual(positionals(["page.a", "--to", "x.pen", "--headless", "page.b", "--assets", "dir"]), ["page.a", "page.b"]);
     assert.deepEqual(positionals(["--all", "--to", "x.pen"]), []);
   });
+});
+
+test("fillPictures fills each loaded picture with its saved file, fitted as object-fit fits it", async () => {
+  const tree = {
+    kind: "element",
+    w: 100,
+    h: 100,
+    children: [
+      { kind: "element", src: "https://cdn/a.webp", fit: "contain", w: 20, h: 20, children: [] },
+      { kind: "element", src: "https://cdn/b.png", fit: "cover", w: 20, h: 20, children: [] },
+      { kind: "element", src: "https://cdn/missing.png", fit: "fill", w: 20, h: 20, children: [] },
+      { kind: "element", src: "https://cdn/empty.png", fit: "cover", w: 0, h: 0, children: [] },
+    ],
+  };
+  const saved = { "https://cdn/a.webp": "./screens/a.webp", "https://cdn/b.png": "./screens/b.png" };
+  const out = await fillPictures(tree, async (src) => saved[src] ?? null);
+  assert.deepEqual(
+    out.children.map((c) => c.image ?? null),
+    [
+      { type: "image", enabled: true, url: "./screens/a.webp", mode: "contain" },
+      { type: "image", enabled: true, url: "./screens/b.png", mode: "cover" },
+      null,
+      null,
+    ],
+  );
+  assert.equal(tree.children[0].image, undefined, "leaves the input tree alone");
 });

@@ -27,7 +27,8 @@
  * `--selector` (default `#storybook-root`), `--width`/`--height` (the
  * viewport, default 1440×900), `--storybook`, `--app`, `--at x,y`.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 
@@ -37,10 +38,11 @@ import { isMain } from "./main.mjs";
 import { call, openShell, parseResult } from "./pen-sync.mjs";
 import { toPencilVariables, toSnippets, themeTuple } from "./pencil-variables.mjs";
 import { iconLists, knownIcons, pickNames, renameIcons } from "./icons.mjs";
-import { fillRasters, instanceMatcher, libraryComponents, positionals, rowLayout } from "./screen.mjs";
+import { fillPictures, fillRasters, instanceMatcher, libraryComponents, positionals, rowLayout } from "./screen.mjs";
 import { expandIcons, screenOf, screensOf } from "./source-command.mjs";
 import { themeReady } from "./themes.mjs";
 import { EXT } from "./tokens-lib.mjs";
+import { PENCIL_ROOT } from "./pencil-root.mjs";
 
 /**
  * The import alias a design file gives the library, from its `imports`
@@ -59,11 +61,11 @@ export function libraryAlias(target, library) {
  * Runs in Pencil: put the screen where the last export of the story was, or
  * right of the last screen. The old one goes first: the two can share node ids.
  */
-export const SCREEN_APPLY = `const D=JSON.parse(DS);let old=null,last=null;
-Get((n,c)=>{const m=n.metadata;if(!c.parentCtx&&m&&m.type===D.type){if(m.story===D.story&&!old)old=n;if(!last||n.x>last.x)last=n}return undefined});
+export const SCREEN_APPLY = `${PENCIL_ROOT}const D=JSON.parse(DS);let old=null,last=null,at_=ROOT;
+Get((n,c)=>{const m=n.metadata;if(TOP(c)&&m&&m.type===D.type){const pg=c.parentCtx?c.parentCtx.node.id:ROOT;if(m.story===D.story&&!old){old=n;at_=pg}if(pg===ROOT&&(!last||n.x>last.x))last=n}return undefined});
 const at=old?{x:old.x,y:old.y}:D.at?D.at:last?{x:last.x+(typeof last.width==="number"?last.width:1600)+200,y:last.y}:{x:0,y:0};
 if(Object.keys(D.variables).length)SetVariables(D.variables);
-if(old)Delete(old.id);const id=Insert(document,{...D.node,...at});
+if(old)Delete(old.id);const id=Insert(at_,{...D.node,...at});
 Print(JSON.stringify({screen:id,replaced:Boolean(old)}));`;
 
 const flagOf = (args) => (name) => {
@@ -83,6 +85,7 @@ async function renderStory(storyId, themes, flag) {
   const selector = flag("--selector") ?? "#storybook-root";
   const browser = await chromium.launch();
   const trees = {};
+  const skipped = [];
   try {
     const page = await browser.newPage({
       viewport: { width: Number(flag("--width") ?? 1440), height: Number(flag("--height") ?? 900) },
@@ -99,14 +102,43 @@ async function renderStory(storyId, themes, flag) {
           ),
         selector,
       );
-      await page.waitForFunction(themeReady, {
-        html: theme.html,
-        others: config.themes.map((t) => t.html),
-      });
+      // A story that pins its own theme (`globals: { designTheme: "hodges" }`)
+      // never renders the others: draw it under the themes it does render.
+      const ready = await page
+        .waitForFunction(
+          themeReady,
+          { html: theme.html, others: config.themes.map((t) => t.html) },
+          { timeout: theme === themes[0] ? 30_000 : 5_000 },
+        )
+        .then(
+          () => true,
+          (error) => {
+            if (theme === themes[0]) throw error;
+            return false;
+          },
+        );
+      if (!ready) {
+        skipped.push(theme.key);
+        continue;
+      }
       await page.evaluate(async () => {
         // A story that focuses a control would draw its focus ring into the screen.
         document.activeElement?.blur?.();
         await document.fonts.ready;
+        // Lazy pictures (`loading="lazy"`) may not have loaded yet: load them
+        // all, so the screen shows what the page shows once it settles.
+        await Promise.all(
+          [...document.images].map((img) => {
+            img.loading = "eager";
+            return img.complete
+              ? null
+              : new Promise((done) => {
+                  img.addEventListener("load", done, { once: true });
+                  img.addEventListener("error", done, { once: true });
+                  setTimeout(done, 5000);
+                });
+          }),
+        );
         for (const animation of document.getAnimations()) {
           if (animation.effect?.getComputedTiming().endTime === Infinity) {
             animation.pause();
@@ -121,17 +153,56 @@ async function renderStory(storyId, themes, flag) {
         fontAliases: config.fonts,
       });
       if (!snapshot.screen) throw new Error(`${storyId}: nothing at ${selector}`);
-      trees[theme.key] = snapshot.screen;
+      trees[theme.key] = await rasterizeSvgPictures(page, snapshot.screen);
     }
   } finally {
     await browser.close();
   }
+  if (skipped.length)
+    console.warn(`  ${storyId}: renders only its own theme; drew it for ${skipped.join(", ")}`);
+  for (const key of skipped) trees[key] = trees[themes[0].key];
   return {
     key: storyId,
     trees,
     name: flag("--name") ?? `${story.title.split("/").pop()} / ${story.name}`,
     context: `Storybook: ${storyId}\n${story.importPath}`,
   };
+}
+
+/**
+ * `tree` with each SVG picture's `src` swapped for a PNG data URL the page
+ * draws at twice its box: Pencil can't fill a shape with an SVG file.
+ */
+async function rasterizeSvgPictures(page, tree) {
+  const svgs = [];
+  const find = (n) => {
+    if (n.src && /\.svg(\?|#|$)|^data:image\/svg/i.test(n.src)) svgs.push(n);
+    for (const c of n.children ?? []) find(c);
+  };
+  find(tree);
+  for (const n of svgs) {
+    const png = await page
+      .evaluate(
+        async ({ src, w, h }) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.src = src;
+          await img.decode();
+          // At its own aspect, so the fill fits it as `object-fit` does.
+          const ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : w / h;
+          const width = Math.min(w, h * ratio) * 2;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(width));
+          canvas.height = Math.max(1, Math.round(width / ratio));
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL("image/png");
+        },
+        { src: n.src, w: n.w, h: n.h },
+      )
+      .catch(() => null);
+    if (png) n.src = png;
+  }
+  return tree;
 }
 
 /**
@@ -299,6 +370,33 @@ async function main(args) {
     }
     return;
   }
+  // A story's pictures (product photos, logos), saved once each beside the
+  // design file under `assets`, by content, so a re-export reuses the file.
+  const pictures = new Map();
+  const EXTS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg", "image/avif": "avif" };
+  const savePicture = (src) => {
+    if (!pictures.has(src))
+      pictures.set(
+        src,
+        (async () => {
+          try {
+            const response = await fetch(src);
+            if (!response.ok) return null;
+            const type = (response.headers.get("content-type") ?? "").split(";")[0].trim();
+            const ext = EXTS[type];
+            if (!ext) return null;
+            const bytes = Buffer.from(await response.arrayBuffer());
+            const file = join(assets, `${createHash("sha1").update(bytes).digest("hex").slice(0, 16)}.${ext}`);
+            if (!existsSync(file)) writeFileSync(file, bytes);
+            const url = relative(dirname(target), file).split("\\").join("/");
+            return url.startsWith(".") ? url : `./${url}`;
+          } catch {
+            return null;
+          }
+        })(),
+      );
+    return pictures.get(src);
+  };
   const at = flag("--at")?.split(",").map(Number);
   const shell = openShell(headless ? ["-i", target, "-o", target] : ["-a", flag("--app") ?? "desktop", "-i", target]);
   await shell.ready;
@@ -313,6 +411,8 @@ async function main(args) {
     for (const key of keys) {
       try {
         const rendered = await render(key);
+        for (const [theme, tree] of Object.entries(rendered.trees))
+          rendered.trees[theme] = await fillPictures(tree, savePicture);
         built.push({ ...buildScreen(rendered, ctx), key, group: rendered.group });
       } catch (e) {
         failed += 1;

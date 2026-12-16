@@ -26,6 +26,7 @@ import {
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "./main.mjs";
+import { PENCIL_ROOT } from "./pencil-root.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const templates = join(here, "..", "templates");
@@ -97,7 +98,7 @@ export const SCAFFOLD = (prefix, custom) => {
       },
     ],
   }));
-  return `for(const b of ${JSON.stringify(boards)})Insert(document,b);Print("boards",${boards.length})`;
+  return `${PENCIL_ROOT}for(const b of ${JSON.stringify(boards)})Insert(ROOT,b);Print("boards",${boards.length})`;
 };
 
 if (isMain(import.meta.url)) {

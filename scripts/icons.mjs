@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { config } from "./config.mjs";
+import { PENCIL_ROOT } from "./pencil-root.mjs";
 import { call, parseResult } from "./pen-sync.mjs";
 
 const CACHE = join(dirname(config.polishDir), "pen-sync-icons.json");
@@ -45,7 +46,7 @@ export async function knownIcons(shell, names) {
         call("execute", {
           description: "Check which icon names Pencil knows",
           input:
-            `const N=${JSON.stringify(probe)};const f=Insert(document,{type:"frame",name:"pen-sync icon probe",layout:"none",x:-100000,y:-100000,width:40,height:40});` +
+            `${PENCIL_ROOT}const N=${JSON.stringify(probe)};const f=Insert(ROOT,{type:"frame",name:"pen-sync icon probe",layout:"none",x:-100000,y:-100000,width:40,height:40});` +
             `const ids=N.map((n)=>Insert(f,{type:"icon",icon:n,library:"lucide",width:24,height:24,x:0,y:0,fill:"#000000"}));` +
             `Export(ids,"png",${JSON.stringify(dir)},{scale:1});iconProbe=f;Print(JSON.stringify(ids));`,
         }),
