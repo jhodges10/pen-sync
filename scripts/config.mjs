@@ -64,6 +64,7 @@ export const DEFAULTS = {
   typographyClass: "type-{role}",
   fonts: {},
   pages: {},
+  fontStandIns: {},
   docgen: null,
   source: null,
   boards: null,

@@ -114,6 +114,18 @@ test("maps lengths to numbers, fonts to their first family, and roles to parts",
   );
 });
 
+test("a family Pencil can't draw takes its stand-in, in font tokens and roles alike", () => {
+  const doc = buildDocument(
+    { "--font-sans": { type: "fontFamily", values: all('system-ui, -apple-system, "Segoe UI", sans-serif') } },
+    { body: all({ fontFamily: "system-ui, sans-serif", fontSize: "16px", fontWeight: 400, lineHeight: 1.5, letterSpacing: "0em" }) },
+    THEMES,
+    { fontStandIns: { "system-ui": "Inter" } },
+  );
+  const { variables } = toPencilVariables(doc);
+  assert.deepEqual(variables["--font-sans"], { type: "string", value: "Inter" });
+  assert.deepEqual(variables["--type-body-font"], { type: "string", value: "Inter" });
+});
+
 test("snippets reproduce the definitions exactly when Pencil runs them", () => {
   const { variables } = toPencilVariables(DOC);
   const received = {};

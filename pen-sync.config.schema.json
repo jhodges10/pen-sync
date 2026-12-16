@@ -88,6 +88,12 @@
       },
       "default": {}
     },
+    "fontStandIns": {
+      "type": "object",
+      "description": "Font families Pencil can't draw (`system-ui`, `-apple-system`), each mapped to the family it draws instead (`Inter`). Pencil falls back to a wider face for a family it lacks, so text wraps where the browser's doesn't. The token export records the map; the token variables and every exported text take the stand-in.",
+      "additionalProperties": { "type": "string" },
+      "default": {}
+    },
     "docgen": {
       "type": [
         "string",

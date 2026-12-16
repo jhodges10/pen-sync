@@ -175,7 +175,7 @@ function commandTokens() {
       config.themes.map(({ key }) => [key, runForJson(source.tokens, { theme: key }, repo)]),
     ),
   );
-  return buildDocument(resolved, roles, config.themes);
+  return buildDocument(resolved, roles, config.themes, { fontStandIns: config.fontStandIns });
 }
 
 async function exportTokens() {
@@ -217,7 +217,7 @@ async function exportTokens() {
         typography[role][theme.key] = normalizeRole(values);
       }
     }
-    return buildDocument(resolved, typography, config.themes);
+    return buildDocument(resolved, typography, config.themes, { fontStandIns: config.fontStandIns });
   } finally {
     await browser.close();
   }

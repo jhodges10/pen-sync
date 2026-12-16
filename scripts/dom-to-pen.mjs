@@ -422,6 +422,40 @@ export function snapshotMatrix({
         transform: style.textTransform,
       });
     }
+    // A list item's marker (`list-disc`, `list-decimal`) is drawn by the
+    // browser outside the DOM: a text to the item's left, out of its flow.
+    const MARKERS = { disc: "•", circle: "◦", square: "▪" };
+    if (style.display === "list-item" && style.listStyleType !== "none") {
+      const size = px(style.fontSize);
+      const lineHeight =
+        style.lineHeight === "normal" ? size * 1.2 : px(style.lineHeight);
+      const items = [...el.parentElement.children].filter(
+        (c) => getComputedStyle(c).display === "list-item",
+      );
+      const content =
+        MARKERS[style.listStyleType] ??
+        (/decimal/.test(style.listStyleType)
+          ? `${(el.parentElement.start || 1) + items.indexOf(el)}.`
+          : null);
+      const inside = style.listStylePosition === "inside";
+      if (content)
+        children.unshift({
+          kind: "text",
+          content,
+          position: inside ? "static" : "absolute",
+          x: round(r.left + px(style.paddingLeft) - origin.left - (inside ? 0 : size * (content.length > 1 ? 1.4 : 1))),
+          y: round(r.top + px(style.paddingTop) - origin.top),
+          w: round(size * (content.length > 1 ? 1.2 : 0.6)),
+          h: round(lineHeight),
+          color: hex(getComputedStyle(el, "::marker").color || style.color),
+          font: family(style.fontFamily),
+          size,
+          weight: style.fontWeight,
+          lineHeight: style.lineHeight === "normal" ? null : px(style.lineHeight),
+          letterSpacing: 0,
+          transform: "none",
+        });
+    }
     const sides = ["Top", "Right", "Bottom", "Left"];
     const moved = (style) => {
       const shift = (style.translate || "none")
@@ -441,11 +475,20 @@ export function snapshotMatrix({
     };
     // Pencil frames don't wrap: a wrapping flex row the browser broke into
     // several lines becomes a column of those lines, each a row of its own.
+    // A grid of several columns is rows of cells the same way; cells of equal
+    // tracks (`grid-cols-4`, `1fr`) share their row as fill_container does.
+    const tracks = /grid/.test(style.display)
+      ? style.gridTemplateColumns.split(/\s+/).map(px).filter(Boolean)
+      : [];
+    const grid = tracks.length > 1;
     const wraps =
-      /flex/.test(style.display) &&
-      style.flexWrap !== "nowrap" &&
-      !style.flexDirection.startsWith("column");
+      grid ||
+      (/flex/.test(style.display) &&
+        style.flexWrap !== "nowrap" &&
+        !style.flexDirection.startsWith("column"));
     const flowing = children.filter((c) => c.position !== "absolute");
+    if (grid && tracks.every((t) => Math.abs(t - tracks[0]) <= 1))
+      for (const child of flowing) child.cell = true;
     const lines = [];
     if (wraps)
       for (const child of flowing) {
@@ -491,12 +534,14 @@ export function snapshotMatrix({
           w: round(right - left),
           h: round(l.bottom - l.top),
           display: "flex",
+          ...(grid ? { grid: true } : {}),
           position: "static",
           direction: "row",
           gap: [columnGap, columnGap],
           padding: [0, 0, 0, 0],
           justify: style.justifyContent,
-          align: style.alignItems,
+          // A grid's cells stretch across their row by default.
+          align: grid && style.alignItems === "normal" ? "stretch" : style.alignItems,
           textAlign: "start",
           bg: null,
           gradient: null,
@@ -540,16 +585,18 @@ export function snapshotMatrix({
         : {}),
       cls: el.getAttribute("class") || "",
       ...box(r, origin),
-      display: style.display,
+      // A grid is drawn as a flex box: one row of cells, or a column of rows.
+      display: grid ? "flex" : style.display,
+      ...(grid ? { grid: true } : {}),
       position: style.position,
-      direction: wrapped ? "column" : style.flexDirection,
+      direction: wrapped ? "column" : grid ? "row" : style.flexDirection,
       gap: wrapped
         ? [px(style.rowGap), px(style.rowGap)]
         : [px(style.rowGap), px(style.columnGap)],
       padding: sides.map((s) => px(style[`padding${s}`])),
       justify: wrapped ? "flex-start" : style.justifyContent,
       // Its lines span it (see `rows`), as the browser's flex lines do.
-      align: wrapped ? "stretch" : style.alignItems,
+      align: wrapped || (grid && style.alignItems === "normal") ? "stretch" : style.alignItems,
       textAlign: style.textAlign,
       bg: hex(style.backgroundColor),
       gradient: gradient(style.backgroundImage),
@@ -596,6 +643,17 @@ export function snapshotMatrix({
   if (screen) {
     const el = document.querySelector(screen);
     const tree = el ? rootNode(el) : null;
+    // A page paints its background on `body` or `html`, outside the root: the
+    // screen takes the nearest one, or it shows the canvas through.
+    if (tree && !tree.bg && !tree.gradient)
+      for (let up = el.parentElement; up; up = up.parentElement) {
+        const bg = hex(getComputedStyle(up).backgroundColor);
+        if (bg) {
+          tree.bg = bg;
+          break;
+        }
+      }
+    if (tree && !tree.bg && !tree.gradient) tree.bg = "#ffffff";
     probe.remove();
     return { screen: tree };
   }
@@ -662,6 +720,7 @@ export function variableIndex(
   variables,
   themes,
   aliasOrder = DEFAULT_ALIAS_ORDER,
+  fontStandIns = {},
 ) {
   const same = (a, b) =>
     Object.keys({ ...a, ...b }).every((axis) => a[axis] === b[axis]);
@@ -694,6 +753,7 @@ export function variableIndex(
     fonts,
     themes: themes.map((t) => t.key),
     aliasRank: aliasRanker(aliasOrder),
+    fontStandIns: fontStandIns ?? {},
   };
 }
 
@@ -741,7 +801,10 @@ const primaryFamily = (css) =>
 export function bindFont(families, index) {
   const [first] = index.themes;
   const primary = Object.fromEntries(
-    index.themes.map((t) => [t, primaryFamily(families[t] ?? families[first])]),
+    index.themes.map((t) => {
+      const family = primaryFamily(families[t] ?? families[first]);
+      return [t, index.fontStandIns?.[family] ?? family];
+    }),
   );
   const rank = index.aliasRank ?? aliasRanker(DEFAULT_ALIAS_ORDER);
   const best = (list) =>
@@ -815,17 +878,21 @@ export function convertInstance(trees, ctx) {
   const { index, id, scoped, report, slots = {} } = ctx;
   // A flex item's `order` (`order-last`) moves it in the row; Pencil has only
   // the child order, so put the children where the browser draws them.
-  const ordered = (node) =>
-    node.kind === "element"
-      ? {
-          ...node,
-          children: node.children
-            .map(ordered)
-            .map((child, i) => [child, i])
-            .sort(([a, i], [b, j]) => (a.order ?? 0) - (b.order ?? 0) || i - j)
-            .map(([child]) => child),
-        }
-      : node;
+  // A reversed flex box (`flex-col-reverse`) draws its children last first.
+  const ordered = (node) => {
+    if (node.kind !== "element") return node;
+    const reversed = isFlex(node) && /-reverse$/.test(node.direction);
+    const children = node.children
+      .map(ordered)
+      .map((child, i) => [child, reversed ? -i : i])
+      .sort(([a, i], [b, j]) => (a.order ?? 0) - (b.order ?? 0) || i - j)
+      .map(([child]) => child);
+    return {
+      ...node,
+      ...(reversed ? { direction: node.direction.replace(/-reverse$/, "") } : {}),
+      children,
+    };
+  };
   trees = Object.fromEntries(
     Object.entries(trees).map(([theme, tree]) => [theme, ordered(tree)]),
   );
@@ -934,6 +1001,8 @@ export function convertInstance(trees, ctx) {
   // container's width, which is the width it was captured at.
   const hugsWidth = (node, parent) =>
     isFlex(node) &&
+    // A grid's width is its tracks', not its content's.
+    !node.grid &&
     (Boolean(parent) || node.display === "inline-flex") &&
     node.children.length > 0 &&
     !String(node.cls)
@@ -1003,6 +1072,22 @@ export function convertInstance(trees, ctx) {
       : { type: "frame", name: "Spacer", width: "fill_container", height: 1 };
   // `flex-1`/`grow` takes the free space along a flex parent's main axis, as
   // `fill_container` does along a Pencil frame's: the axis it fills, or null.
+  // Its flowing children span its content box top to bottom, none grows into
+  // it, and none fills its height: the box is as tall as what it holds.
+  const hugsContent = (node) => {
+    const flowing = node.children.filter(
+      (c) => c.position !== "absolute" && c.position !== "fixed",
+    );
+    if (!flowing.length || flowing.some((c) => grows(c, node) === "height"))
+      return false;
+    const inner = {
+      top: node.y + node.padding[0] + node.border.widths[0],
+      bottom: node.y + node.h - node.padding[2] - node.border.widths[2],
+    };
+    const first = Math.min(...flowing.map((c) => c.y));
+    const last = Math.max(...flowing.map((c) => c.y + c.h));
+    return Math.abs(first - inner.top) <= 1 && Math.abs(last - inner.bottom) <= 1;
+  };
   const grows = (node, parent) =>
     parent &&
     isFlex(parent) &&
@@ -1014,6 +1099,7 @@ export function convertInstance(trees, ctx) {
     (String(node.cls)
       .split(/\s+/)
       .some((c) => /^(flex-1|flex-auto|grow)$/.test(c)) ||
+      (node.cell && parent.grid) ||
       pushedOn(node, parent))
       ? parent.direction.startsWith("column")
         ? "height"
@@ -1380,6 +1466,12 @@ export function convertInstance(trees, ctx) {
     return place(node, parent, {
       type: "frame",
       ...common,
+      // A box exactly as tall as its content hugs it: Pencil can wrap a
+      // text onto another line than the browser did (another face for
+      // `system-ui`, other metrics), and a fixed height would let it overflow.
+      ...(flow && typeof common.height === "number" && hugsContent(node)
+        ? { height: `fit_content(${node.h})` }
+        : {}),
       ...(flow
         ? {
             layout: flow.layout,

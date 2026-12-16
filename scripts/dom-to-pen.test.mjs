@@ -374,6 +374,35 @@ test("a fixed-width wrapper around one text keeps its width as the text's", () =
   assert.equal(hugging.children[0].width, undefined);
 });
 
+test("a grid's equal cells fill their row, and a reversed flex box keeps the browser's order", () => {
+  const ctx = { index, id: "tiers", ...fresh() };
+  const text = (content, x, y) => ({ kind: "text", content, x, y, w: 40, h: 20, color: "#ffffff", font: "x", size: 14, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none" });
+  const cell = (x, label) => element({ display: "flex", direction: "column", cell: true, x, w: 100, h: 20, children: [text(label, x, 0)] });
+  const tiers = element({ display: "flex", grid: true, cls: "grid grid-cols-3", direction: "row", align: "stretch", gap: [0, 8], w: 316, h: 20, children: [cell(0, "1"), cell(108, "2"), cell(216, "3")] });
+  const grid = convertInstance({ "light/A": tiers, "dark/A": tiers }, ctx);
+  assert.equal(grid.width, 316);
+  assert.equal(grid.layout, "horizontal");
+  assert.deepEqual(grid.children.map((c) => c.width), ["fill_container", "fill_container", "fill_container"]);
+
+  const chip = element({ display: "flex", direction: "column-reverse", w: 60, h: 40, children: [text("STARTS AT", 0, 22), text("$14.50", 0, 0)] });
+  const reversed = convertInstance({ "light/A": chip, "dark/A": chip }, { index, id: "chip", ...fresh() });
+  assert.equal(reversed.layout, "vertical");
+  assert.deepEqual(reversed.children.map((c) => c.content), ["$14.50", "STARTS AT"]);
+});
+
+test("a box as tall as its content hugs it, so text Pencil wraps further can't overflow", () => {
+  const ctx = { index, id: "card", ...fresh() };
+  const text = (content, y, h) => ({ kind: "text", content, x: 16, y, w: 200, h, color: "#ffffff", font: "x", size: 14, weight: "400", lineHeight: null, letterSpacing: 0, transform: "none" });
+  const card = (h, children) =>
+    element({ display: "flex", direction: "column", cls: "w-full", w: 232, h, padding: [16, 16, 16, 16], bg: "#ffffff", children });
+  const lines = [text("Need a hand?", 16, 20), text("Our team can help with proofs, reorders, and rush deadlines.", 36, 42)];
+  const hugging = convertInstance({ "light/A": card(94, lines), "dark/A": card(94, lines) }, ctx);
+  assert.equal(hugging.height, "fit_content(94)");
+  // Room below the content is the box's own: it keeps its height.
+  const roomy = convertInstance({ "light/A": card(140, lines), "dark/A": card(140, lines) }, ctx);
+  assert.equal(roomy.height, 140);
+});
+
 test("a flex box with no width class hugs its content; a gradient becomes a themed gradient fill", () => {
   const ctx = { index, id: "button", ...fresh() };
   const button = (from) =>

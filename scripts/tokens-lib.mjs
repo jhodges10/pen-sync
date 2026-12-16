@@ -159,7 +159,7 @@ export function primaryFamily(fontFamily) {
  * config's, the first the default. A token whose value never changes across
  * themes stores just `$value`.
  */
-export function buildDocument(resolved, roles, themes) {
+export function buildDocument(resolved, roles, themes, { fontStandIns = {} } = {}) {
   const defaultTheme = themes[0].key;
   const groups = {
     color: {},
@@ -198,6 +198,8 @@ export function buildDocument(resolved, roles, themes) {
       [EXT]: {
         themes: themes.map(({ key, pencil }) => ({ key, pencil })),
         defaultTheme,
+        // Families the design tool can't draw, and the one it draws instead.
+        ...(Object.keys(fontStandIns).length ? { fontStandIns } : {}),
       },
     },
     ...Object.fromEntries(

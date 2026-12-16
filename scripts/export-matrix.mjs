@@ -78,6 +78,7 @@ const vars = variableIndex(
   toPencilVariables(doc).variables,
   themes,
   config.aliasOrder,
+  doc.$extensions[EXT].fontStandIns,
 );
 
 /** Renders the matrix story in Chromium, under each theme. */

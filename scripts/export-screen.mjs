@@ -341,7 +341,7 @@ async function main(args) {
       tokens.$extensions[EXT].themes.find((t) => t.key === theme.key)?.pencil ?? theme.pencil,
   }));
   const variables = toPencilVariables(tokens).variables;
-  const index = variableIndex(variables, themes, config.aliasOrder);
+  const index = variableIndex(variables, themes, config.aliasOrder, tokens.$extensions[EXT].fontStandIns);
 
   // The alias the target gives the library; a headless run adds the import first.
   let alias = target ? libraryAlias(target, libraryPath) : "lib";
