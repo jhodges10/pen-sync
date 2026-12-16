@@ -304,6 +304,18 @@ export function snapshotMatrix({
         const shown = probe.getBoundingClientRect();
         rect = { left: shown.left, top: rect.top, width: Math.min(right, shown.right + canvas.measureText("…").width) - shown.left, height: rect.height };
       }
+      // A range's box runs from its first line's glyphs to its last's, short
+      // of the line boxes CSS stacks: size the text by its lines, so a box
+      // around it is exactly as tall as it is and can hug it.
+      const leading = px(style.lineHeight);
+      if (leading > 0) {
+        const lines = [...range.getClientRects()].filter((r) => r.width > 0);
+        const tops = new Set(lines.map((r) => Math.round(r.top + r.height / 2)));
+        const count = Math.max(1, [...tops].filter((t, i, all) => !all.slice(0, i).some((u) => Math.abs(u - t) < leading / 2)).length);
+        const glyph = lines[0]?.height ?? rect.height;
+        const top = rect.top - Math.max(0, (leading - glyph) / 2);
+        rect = { left: rect.left, top, width: rect.width, height: count * leading };
+      }
       return {
         kind: "text",
         content,
@@ -367,7 +379,7 @@ export function snapshotMatrix({
         }
       }
     };
-    if (!children.length) collect(el, style);
+    if (!children.length && el.tagName !== "SELECT") collect(el, style);
     // A same-origin iframe (an email body) draws its document: its body, placed
     // where the frame's content box is.
     if (el.tagName === "IFRAME") {
@@ -386,9 +398,12 @@ export function snapshotMatrix({
     // A field's value (or, empty, its placeholder) is text the DOM keeps out of
     // its child nodes; it sits in the content box, vertically centred.
     // (A 1px input is a form's hidden mirror of a custom control; skip it.)
+    // A select shows its chosen option's label, not every option.
+    const chosen =
+      el.tagName === "SELECT" ? (el.options[el.selectedIndex]?.text ?? "") : null;
     if (
-      (el.tagName === "INPUT" || el.tagName === "TEXTAREA") &&
-      (el.value || el.placeholder) &&
+      (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || chosen) &&
+      (chosen || el.value || el.placeholder) &&
       r.width > 2 &&
       r.height > 2
     ) {
@@ -400,18 +415,18 @@ export function snapshotMatrix({
           : px(style.lineHeight);
       const inner = r.height - pad("Top") - pad("Bottom");
       const top =
-        el.tagName === "INPUT"
+        el.tagName !== "TEXTAREA"
           ? r.top + pad("Top") + Math.max(0, (inner - lineHeight) / 2)
           : r.top + pad("Top");
       children.push({
         kind: "text",
-        content: el.value || el.placeholder,
+        content: chosen || el.value || el.placeholder,
         x: round(r.left + pad("Left") - origin.left),
         y: round(top - origin.top),
         w: round(r.width - pad("Left") - pad("Right")),
         h: round(Math.min(inner, lineHeight)),
         color: hex(
-          el.value ? style.color : getComputedStyle(el, "::placeholder").color,
+          chosen || el.value ? style.color : getComputedStyle(el, "::placeholder").color,
         ),
         font: family(style.fontFamily),
         size: px(style.fontSize),
@@ -628,6 +643,18 @@ export function snapshotMatrix({
       clip: [style.overflowX, style.overflowY].some((o) => o !== "visible"),
       shadows: shadows(style.boxShadow),
       children,
+      // A native checkbox or radio paints nothing CSS reports: draw the box
+      // the browser does, filled with the accent color once checked.
+      ...(el.tagName === "INPUT" &&
+      /^(checkbox|radio)$/.test(el.type) &&
+      style.appearance !== "none" &&
+      !hex(style.backgroundColor)
+        ? {
+            bg: el.checked ? hex(style.accentColor === "auto" ? "#0075ff" : style.accentColor) : "#ffffff",
+            border: el.checked ? { widths: [0, 0, 0, 0], colors: [null, null, null, null] } : { widths: [1, 1, 1, 1], colors: Array(4).fill("#767676") },
+            radius: Array(4).fill(el.type === "radio" ? round(r.width / 2) : 2),
+          }
+        : {}),
     };
   };
   // A component that is an icon (Spinner is Lucide's loader) is a frame
@@ -968,16 +995,23 @@ export function convertInstance(trees, ctx) {
       const gaps = kids
         .slice(1)
         .map((c, i) => round(c.y - (kids[i].y + kids[i].h)));
-      if (
-        kids.length > 0 &&
-        gaps.every((g) => g >= -0.5 && Math.abs(g - gaps[0]) <= 1)
-      ) {
+      // Uneven gaps (a heading's margin, then a paragraph's) still stack: the
+      // smallest is the layout's gap, and a spacer makes up each larger one.
+      if (kids.length > 0 && gaps.every((g) => g >= -0.5)) {
+        const least = Math.max(0, Math.min(...gaps));
+        const extra = new Map(
+          kids
+            .slice(1)
+            .map((c, i) => [c, round(gaps[i] - least)])
+            .filter(([, more]) => more > 1),
+        );
         const [bt, , bb, bl] = node.border.widths;
         const last = kids.at(-1);
         const inset = (v) => Math.max(0, round(v));
         flow = {
           layout: "vertical",
-          gap: inset(gaps[0] ?? 0),
+          gap: inset(gaps.length ? least : 0),
+          ...(extra.size ? { extra } : {}),
           padding: [
             inset(kids[0].y - node.y - bt),
             node.padding[1],
@@ -1343,6 +1377,9 @@ export function convertInstance(trees, ctx) {
         [...ancestors, node.cls],
         below,
       );
+      const more = flowOf(node)?.extra?.get(child);
+      if (more)
+        return [{ type: "frame", name: "Spacer", width: 1, height: more }, converted];
       return spacerBefore(child, node)
         ? [spacer(node), converted]
         : [converted];
