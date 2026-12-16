@@ -23,9 +23,13 @@
  * The target file must import the library (pen-sync.config.json → pen); a
  * headless run imports it when it doesn't. The screen replaces the one exported
  * from the same story before (`<prefix>-screen` metadata), in its place;
- * otherwise it goes to the right of the last screen. Options: `--name`,
- * `--selector` (default `#storybook-root`), `--width`/`--height` (the
- * viewport, default 1440×900), `--storybook`, `--app`, `--at x,y`.
+ * otherwise it goes to the right of the rightmost node on its page. The page is
+ * `--page <name>`, else the config's `pages` entry whose story-id glob matches,
+ * else the page of the earlier export, else the active one; a named page the
+ * file lacks is added, and an earlier export on another page moves to it.
+ * Options: `--name`, `--selector` (default `#storybook-root`),
+ * `--width`/`--height` (the viewport, default 1440×900), `--storybook`,
+ * `--app`, `--at x,y`, `--page`.
  */
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -58,15 +62,34 @@ export function libraryAlias(target, library) {
 }
 
 /**
- * Runs in Pencil: put the screen where the last export of the story was, or
- * right of the last screen. The old one goes first: the two can share node ids.
+ * Runs in Pencil: put the screen on its page (`D.page` by name, made when the
+ * document lacks it; else the page the last export of the story is on; else
+ * the active page), where that export was, or right of the rightmost node on
+ * the page. An export on another page moves to this one. The old one goes
+ * first: the two can share node ids.
  */
-export const SCREEN_APPLY = `${PENCIL_ROOT}const D=JSON.parse(DS);let old=null,last=null,at_=ROOT;
-Get((n,c)=>{const m=n.metadata;if(TOP(c)&&m&&m.type===D.type){const pg=c.parentCtx?c.parentCtx.node.id:ROOT;if(m.story===D.story&&!old){old=n;at_=pg}if(pg===ROOT&&(!last||n.x>last.x))last=n}return undefined});
-const at=old?{x:old.x,y:old.y}:D.at?D.at:last?{x:last.x+(typeof last.width==="number"?last.width:1600)+200,y:last.y}:{x:0,y:0};
+export const SCREEN_APPLY = `${PENCIL_ROOT}const D=JSON.parse(DS);const W=(n)=>typeof n.width==="number"?n.width:1600;
+const PGS=typeof Pages==="function"?Pages():null;
+const want=D.page&&PGS?((PGS.find((p)=>p.name===D.page)||{}).id||Insert(document,{type:"page",name:D.page})):null;
+let old=null,oldPg=null;const tops=[];
+Get((n,c)=>{if(n.type==="page"||!TOP(c))return undefined;const pg=c.parentCtx?c.parentCtx.node.id:ROOT;const m=n.metadata;if(m&&m.type===D.type&&m.story===D.story&&!old){old=n;oldPg=pg}tops.push([pg,n]);if(c.skipChildren)c.skipChildren();return undefined});
+const target=want||oldPg||ROOT;let last=null;
+for(const [pg,n] of tops)if(pg===target&&n!==old&&(!last||n.x+W(n)>last.x+W(last)))last=n;
+const at=old&&oldPg===target?{x:old.x,y:old.y}:D.at?D.at:last?{x:last.x+W(last)+200,y:last.y}:{x:0,y:0};
 if(Object.keys(D.variables).length)SetVariables(D.variables);
-if(old)Delete(old.id);const id=Insert(at_,{...D.node,...at});
-Print(JSON.stringify({screen:id,replaced:Boolean(old)}));`;
+if(old)Delete(old.id);const id=Insert(target,{...D.node,...at});
+Print(JSON.stringify({screen:id,replaced:Boolean(old),page:target}));`;
+
+/** The page a story's screen goes on: `--page`, else the first `pages` entry with a glob matching its id. */
+export function pageFor(key, pages, flagPage) {
+  if (flagPage) return flagPage;
+  for (const [page, globs] of Object.entries(pages ?? {}))
+    for (const glob of [globs].flat()) {
+      const re = new RegExp(`^${glob.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+      if (re.test(key)) return page;
+    }
+  return null;
+}
 
 const flagOf = (args) => (name) => {
   const i = args.indexOf(name);
@@ -442,9 +465,17 @@ async function main(args) {
         console.error(`✗ ${key}: ${e.message}`);
       }
     }
-    const places = all
-      ? rowLayout(built.map((b) => ({ key: b.key, group: b.group, width: b.first.w, height: b.first.h })))
-      : new Map();
+    for (const b of built) b.page = pageFor(b.key, config.pages, flag("--page"));
+    // A row per group, laid out page by page: every page starts at the origin.
+    const places = new Map();
+    if (all)
+      for (const page of new Set(built.map((b) => b.page)))
+        for (const [key, place] of rowLayout(
+          built
+            .filter((b) => b.page === page)
+            .map((b) => ({ key: b.key, group: b.group, width: b.first.w, height: b.first.h })),
+        ))
+          places.set(key, place);
     for (const b of built) {
       // Icons by a name this Pencil knows (Lucide keeps older names as aliases).
       const lists = iconLists(b.first);
@@ -455,6 +486,7 @@ async function main(args) {
         story: b.key,
         node: b.screen,
         variables: b.variables,
+        ...(b.page ? { page: b.page } : {}),
         ...(place ? { at: place } : {}),
       };
       // Pencil mints random ids, which in a large file can collide with one

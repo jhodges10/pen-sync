@@ -353,7 +353,7 @@ export function instanceMatcher(library, { alias, report, same }) {
 }
 
 // The flags that take a value; every other `--` flag stands alone.
-const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets"]);
+const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets", "--page"]);
 
 /** The arguments that aren't flags or a flag's value: the ids to export. */
 export function positionals(args) {

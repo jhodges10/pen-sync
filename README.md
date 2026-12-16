@@ -183,7 +183,22 @@ library's components:
 node $DS/export-screen.mjs orders-paymentslayout--invoiced --to design/app/orders.pen
 node $DS/export-screen.mjs <story id> --to design/app/orders.pen --headless --width 1440
 node $DS/export-screen.mjs <story id> --json        # the node and its report, nothing pushed
+node $DS/export-screen.mjs <story id> --to design/storefront.pen --page Catalog
 ```
+
+A design file with pages takes each screen on a page. `pages` in the config maps page names to
+story-id globs, first match wins, and `--page <name>` overrides it:
+
+```json
+"pages": {
+  "Catalog": ["pages-collection--*", "pages-product--*"],
+  "Account": "pages-account--*"
+}
+```
+
+A page the file lacks is added. A screen exported to another page before moves to its page now,
+and `--all` lays each page out from its own origin. A story no glob matches stays on the page of
+its last export, else goes on the active page. Pages need pen 0.3.24 or later.
 
 The story renders under every theme, like a matrix. Each element with `data-ds` becomes an
 instance of that component's closest library variant: its data attributes (`data-variant`,
@@ -195,7 +210,7 @@ Everything else is drawn as a synced component's layers are, bound to the token 
 
 The target file imports the library (a headless run adds the import) and gets the token
 variables. Exporting a story again replaces its screen in place (`<prefix>-screen` metadata);
-a new one goes to the right of the last. Icons use a name the running Pencil knows: Lucide keeps
+a new one goes to the right of the rightmost node on its page. Icons use a name the running Pencil knows: Lucide keeps
 renamed icons' old names as aliases, and each is checked in Pencil once.
 
 A screen is a picture of the code: change it by changing the story or the components, then
