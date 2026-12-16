@@ -1036,8 +1036,16 @@ export function convertInstance(trees, ctx) {
         layout: node.direction.startsWith("column") ? "vertical" : "horizontal",
       };
     } else {
+      // A sticky box laid over the one before it (a fade at the foot of a
+      // scroll region, `-mt-8`) floats over the flow as an absolute one does.
+      let prev = null;
+      for (const c of node.children) {
+        if (c.position === "absolute" || c.position === "fixed") continue;
+        if (c.position === "sticky" && prev && c.y < prev.y + prev.h - 0.5) c.floats = true;
+        else prev = c;
+      }
       const kids = node.children.filter(
-        (c) => c.position !== "absolute" && c.position !== "fixed",
+        (c) => c.position !== "absolute" && c.position !== "fixed" && !c.floats,
       );
       const gaps = kids
         .slice(1)
@@ -1159,7 +1167,7 @@ export function convertInstance(trees, ctx) {
   const hugsContent = (node) => {
     if (node.clamp) return true;
     const flowing = node.children.filter(
-      (c) => c.position !== "absolute" && c.position !== "fixed",
+      (c) => c.position !== "absolute" && c.position !== "fixed" && !c.floats,
     );
     if (!flowing.length || flowing.some((c) => grows(c, node) === "height"))
       return false;
@@ -1225,7 +1233,7 @@ export function convertInstance(trees, ctx) {
 
   const place = (node, parent, { at, ...out }) =>
     parent &&
-    (!flowOf(parent) || node.position === "absolute" || node.translated)
+    (!flowOf(parent) || node.position === "absolute" || node.floats || node.translated)
       ? {
           ...out,
           ...(flowOf(parent) ? { layoutPosition: "absolute" } : {}),
