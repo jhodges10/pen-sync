@@ -1,3 +1,9 @@
+## v0.7.2 (2026-12-16)
+
+### Fix
+
+- keep pinned, spaced, stacked and fixed layers where the browser puts them (#6)
+
 ## v0.7.1 (2026-12-16)
 
 ### Fix
