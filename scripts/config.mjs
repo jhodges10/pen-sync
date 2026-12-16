@@ -63,6 +63,7 @@ export const DEFAULTS = {
   tokenSource: "src/styles/tokens.css",
   typographyClass: "type-{role}",
   fonts: {},
+  pages: {},
   docgen: null,
   source: null,
   boards: null,

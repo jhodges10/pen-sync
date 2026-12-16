@@ -19,6 +19,7 @@
  * (`toPencilVariables`), so it is unit-tested and needs no stash round trip.
  */
 import { colorClassTokens, hexDistance } from "./binding.mjs";
+import { PENCIL_ROOT } from "./pencil-root.mjs";
 
 /**
  * Runs in the Storybook page: every `[data-ds=id]` instance of the matrix
@@ -269,10 +270,44 @@ export function snapshotMatrix({
       const range = first.ownerDocument.createRange();
       range.setStartBefore(first);
       range.setEndAfter(last);
+      let rect = range.getBoundingClientRect();
+      // `truncate` (one line, ellipsis): Pencil text has no ellipsis, so take
+      // the text as the browser shows it, cut where it overflows, plus "…".
+      const host = first.parentElement;
+      const cut =
+        host &&
+        nodes.length === 1 &&
+        first.nodeType === 3 &&
+        style.textOverflow === "ellipsis" &&
+        style.whiteSpace === "nowrap" &&
+        host.scrollWidth > host.clientWidth + 1;
+      if (cut) {
+        const hostRect = host.getBoundingClientRect();
+        const right = hostRect.left + host.clientLeft + host.clientWidth - px(style.paddingRight);
+        const canvas = document.createElement("canvas").getContext("2d");
+        canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const limit = right - canvas.measureText("…").width;
+        const text = first.textContent;
+        const lead = text.length - text.trimStart().length;
+        const probe = first.ownerDocument.createRange();
+        probe.setStart(first, lead);
+        let lo = lead;
+        let hi = text.length;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          probe.setEnd(first, mid);
+          if (probe.getBoundingClientRect().right <= limit) lo = mid;
+          else hi = mid - 1;
+        }
+        content = `${text.slice(lead, lo).replace(/\s+/g, " ").trimEnd()}…`;
+        probe.setEnd(first, lo);
+        const shown = probe.getBoundingClientRect();
+        rect = { left: shown.left, top: rect.top, width: Math.min(right, shown.right + canvas.measureText("…").width) - shown.left, height: rect.height };
+      }
       return {
         kind: "text",
         content,
-        ...box(range.getBoundingClientRect(), origin),
+        ...box(rect, origin),
         color: hex(style.color),
         font: family(style.fontFamily),
         size: px(style.fontSize),
@@ -430,9 +465,22 @@ export function snapshotMatrix({
       }
     if (lines.length > 1) {
       const columnGap = px(style.columnGap);
+      // Every line a browser breaks a flex row into spans the container's
+      // content box, so a `justify-*` or an `ml-auto` item (an order header's
+      // total) still has the free space to move into.
+      const contentLeft = round(
+        r.left - origin.left + px(style.borderLeftWidth) + px(style.paddingLeft),
+      );
+      const contentWidth = round(
+        r.width -
+          px(style.borderLeftWidth) -
+          px(style.borderRightWidth) -
+          px(style.paddingLeft) -
+          px(style.paddingRight),
+      );
       const rows = lines.map((l) => {
-        const left = Math.min(...l.kids.map((k) => k.x));
-        const right = Math.max(...l.kids.map((k) => k.x + k.w));
+        const left = contentLeft;
+        const right = contentLeft + contentWidth;
         return {
           kind: "element",
           tag: "div",
@@ -500,7 +548,8 @@ export function snapshotMatrix({
         : [px(style.rowGap), px(style.columnGap)],
       padding: sides.map((s) => px(style[`padding${s}`])),
       justify: wrapped ? "flex-start" : style.justifyContent,
-      align: wrapped ? "flex-start" : style.alignItems,
+      // Its lines span it (see `rows`), as the browser's flex lines do.
+      align: wrapped ? "stretch" : style.alignItems,
       textAlign: style.textAlign,
       bg: hex(style.backgroundColor),
       gradient: gradient(style.backgroundImage),
@@ -522,6 +571,11 @@ export function snapshotMatrix({
       // `ml-auto`/`mt-auto`: computed margins are used lengths, so read the
       // computed-value map, where an auto margin is still "auto".
       ...autoMargins(el),
+      // A loaded picture: export-screen saves it beside the design file and
+      // fills the box with it, fitted as `object-fit` fits it.
+      ...(el.tagName === "IMG" && el.complete && el.naturalWidth > 0
+        ? { src: el.currentSrc || el.src, fit: style.objectFit }
+        : {}),
       opacity: Number(style.opacity),
       // A scroll box clips too: the story renders it at rest, scrolled to the top.
       clip: [style.overflowX, style.overflowY].some((o) => o !== "visible"),
@@ -1679,15 +1733,15 @@ const CAPTION_CHAR = 6.7;
  * `D.ns` is the metadata prefix, `D.chrome` the variables the section card is
  * drawn with and `D.theme` the Pencil theme a new section takes.
  */
-export const PENCIL_APPLY = `const vk=(v)=>JSON.stringify(Object.entries(v||{}).sort());
+export const PENCIL_APPLY = `${PENCIL_ROOT}const vk=(v)=>JSON.stringify(Object.entries(v||{}).sort());
 const ck=(n)=>{const x=/\\nVariant: (.*)$/.exec(n.context||"");return x?(x[1]==="(default)"?"":x[1]):null};
 const all=GetVariables().variables;const stale=Object.keys(all).filter((k)=>k.startsWith("--ds-"+D.id+"-")&&!(k in D.variables));
 if(stale.length){for(const k of stale)delete all[k];SetVariables({...all,...D.variables},true)}else if(Object.keys(D.variables).length)SetVariables(D.variables);
-let anchor=null,parent=document,index,heading=null;const old=[],oldIds={};
-Get((n,c)=>{const m=n.metadata;if(m&&(m.type===D.ns+"-section"||m.type===D.ns+"-export")&&m.id===D.id){old.push(n.id);if(!anchor&&m.type===D.ns+"-section"){anchor=n;parent=c.parentCtx?c.parentCtx.node.id:document;index=c.index}}
+let anchor=null,parent=ROOT,index,heading=null;const old=[],oldIds={};
+Get((n,c)=>{const m=n.metadata;if(m&&(m.type===D.ns+"-section"||m.type===D.ns+"-export")&&m.id===D.id){old.push(n.id);if(!anchor&&m.type===D.ns+"-section"){anchor=n;parent=c.parentCtx?c.parentCtx.node.id:ROOT;index=c.index}}
 let inOld=false;for(let p=c.parentCtx;p;p=p.parentCtx)if(old.includes(p.node.id))inOld=true;
 if(n.reusable&&((m&&m.type===D.ns&&m.id===D.id)||inOld)){const k=ck(n);oldIds[n.id]=k!==null?"k:"+k:m&&m.variant?"v:"+vk(m.variant):"n:"+n.name}if(!heading&&n.reusable&&n.name==="Text/Section")heading=n.id;return undefined});
-if(!anchor){Get((n)=>{if(parent===document&&n.metadata&&n.metadata.type===D.ns+"-slot"&&n.metadata.level===D.level)parent=n.id;return undefined})}
+if(!anchor){Get((n)=>{if(parent===ROOT&&n.metadata&&n.metadata.type===D.ns+"-slot"&&n.metadata.level===D.level)parent=n.id;return undefined})}
 const sec=Insert(parent,{type:"frame",name:D.name,layout:"vertical",gap:32,padding:32,fill:"$"+D.chrome.fill,stroke:"$"+D.chrome.stroke,strokeWidth:1,strokeAlignment:"inner",cornerRadius:"$"+D.chrome.radius,theme:anchor?anchor.theme:D.theme,width:anchor?anchor.width:"fill_container",metadata:{type:D.ns+"-section",id:D.id},children:[{type:"frame",name:"Header",layout:"vertical",gap:6,width:"fill_container",children:[heading?{type:"ref",ref:heading,name:"Heading",content:D.name}:{type:"text",name:"Heading",content:D.name,fontFamily:"$"+D.chrome.fontSans,fontSize:16,fontWeight:"600",fill:"$"+D.chrome.heading},{type:"text",name:"Source",content:D.source+' · data-ds="'+D.id+'" · '+D.count+(D.count===1?" variant":" variants"),fontFamily:"$"+D.chrome.fontMono,fontSize:11,fill:"$"+D.chrome.muted}]}]});
 if(index!==undefined)Move(sec,parent,index);
 const bases={};const baseOf=(rid)=>{if(rid in bases)return bases[rid];let f=null;Get((n)=>{if(!f&&n.reusable&&n.metadata&&n.metadata.type===D.ns&&n.metadata.id===rid&&n.metadata.base&&!(n.id in oldIds))f=n.id;return undefined});return bases[rid]=f};

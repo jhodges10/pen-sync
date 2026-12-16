@@ -77,6 +77,17 @@
       },
       "default": {}
     },
+    "pages": {
+      "type": "object",
+      "description": "The page of the design file each exported screen goes on: page name → story-id glob(s), `*` for any run of characters. The first match wins, and `export-screen.mjs --page` overrides it. A page the file lacks is added, and a screen exported to another page before moves to it. A story no glob matches stays on the page of its last export, else goes on the active page.",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string" },
+          { "type": "array", "items": { "type": "string" } }
+        ]
+      },
+      "default": {}
+    },
     "docgen": {
       "type": [
         "string",

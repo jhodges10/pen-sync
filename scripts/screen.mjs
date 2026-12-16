@@ -353,7 +353,7 @@ export function instanceMatcher(library, { alias, report, same }) {
 }
 
 // The flags that take a value; every other `--` flag stands alone.
-const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets"]);
+const VALUED = new Set(["--to", "--name", "--selector", "--width", "--height", "--storybook", "--app", "--at", "--assets", "--page"]);
 
 /** The arguments that aren't flags or a flag's value: the ids to export. */
 export function positionals(args) {
@@ -375,6 +375,23 @@ export function cropFill(node, size, url) {
     mode: "stretch",
     transform: [r(size.w / node.w), 0, 0, r(size.h / node.h), r(-node.x / node.w), r(-node.y / node.h)],
   };
+}
+
+/**
+ * `tree` with each picture (`src`, an `<img>` the story loaded) given `image`,
+ * a fill of the file `save(src)` wrote beside the design file (its relative
+ * URL, or null when it couldn't be fetched).
+ */
+export async function fillPictures(tree, save) {
+  const walk = async (n) => {
+    const out = n.children ? { ...n, children: await Promise.all(n.children.map(walk)) } : { ...n };
+    if (n.src && n.w > 0 && n.h > 0) {
+      const url = await save(n.src);
+      if (url) out.image = { type: "image", enabled: true, url, mode: n.fit === "contain" || n.fit === "scale-down" ? "contain" : n.fit === "fill" ? "stretch" : "cover" };
+    }
+    return out;
+  };
+  return walk(tree);
 }
 
 /** `tree` with each `raster` box given `image`, its crop of the screen's PNG at `url`. */
