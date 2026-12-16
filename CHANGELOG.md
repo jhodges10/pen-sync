@@ -1,3 +1,9 @@
+## v0.7.1 (2026-12-16)
+
+### Fix
+
+- draw screens and components much closer to the browser (#5)
+
 ## v0.7.0 (2026-12-16)
 
 ### Feat
