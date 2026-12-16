@@ -415,9 +415,26 @@ export function snapshotMatrix({
     // A select shows its chosen option's label, not every option.
     const chosen =
       el.tagName === "SELECT" ? (el.options[el.selectedIndex]?.text ?? "") : null;
+    // A date field shows its value in the locale's form, or the format.
+    const dated =
+      el.tagName === "INPUT" && el.type === "date"
+        ? el.value
+          ? new Date(`${el.value}T00:00:00Z`).toLocaleDateString("en-US", {
+              month: "2-digit",
+              day: "2-digit",
+              year: "numeric",
+              timeZone: "UTC",
+            })
+          : "mm/dd/yyyy"
+        : null;
+    // A checkbox's or radio's value ("on") is never shown.
+    const valueShown =
+      el.tagName !== "INPUT" ||
+      !/^(checkbox|radio|file|color|range|hidden|button|submit|reset|image)$/.test(el.type);
     if (
+      valueShown &&
       (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || chosen) &&
-      (chosen || el.value || el.placeholder) &&
+      (dated || chosen || el.value || el.placeholder) &&
       r.width > 2 &&
       r.height > 2
     ) {
@@ -434,13 +451,13 @@ export function snapshotMatrix({
           : r.top + pad("Top");
       children.push({
         kind: "text",
-        content: chosen || el.value || el.placeholder,
+        content: dated || chosen || el.value || el.placeholder,
         x: round(r.left + pad("Left") - origin.left),
         y: round(top - origin.top),
         w: round(r.width - pad("Left") - pad("Right")),
         h: round(Math.min(inner, lineHeight)),
         color: hex(
-          chosen || el.value ? style.color : getComputedStyle(el, "::placeholder").color,
+          chosen || el.value || dated ? style.color : getComputedStyle(el, "::placeholder").color,
         ),
         font: family(style.fontFamily),
         size: px(style.fontSize),
@@ -650,6 +667,10 @@ export function snapshotMatrix({
         ? { rotation: angle, natural: [el.offsetWidth, el.offsetHeight] }
         : {}),
       ...(Number(style.order) ? { order: Number(style.order) } : {}),
+      // `line-clamp-*`: Pencil can't clamp, so the box follows its text.
+      ...(style.webkitLineClamp && style.webkitLineClamp !== "none"
+        ? { clamp: Number(style.webkitLineClamp) }
+        : {}),
       // A switch's thumb is moved by `translate-x-*` (the `translate`
       // property in Tailwind 4, or a transform): its box is where the
       // browser drew it, not where the flex row puts it.
@@ -664,7 +685,9 @@ export function snapshotMatrix({
         : {}),
       opacity: Number(style.opacity),
       // A scroll box clips too: the story renders it at rest, scrolled to the top.
-      clip: [style.overflowX, style.overflowY].some((o) => o !== "visible"),
+      clip:
+        [style.overflowX, style.overflowY].some((o) => o !== "visible") &&
+        !(style.webkitLineClamp && style.webkitLineClamp !== "none"),
       shadows: shadows(style.boxShadow),
       children,
       // A native checkbox or radio paints nothing CSS reports: draw the box
@@ -1134,6 +1157,7 @@ export function convertInstance(trees, ctx) {
   // Its flowing children span its content box top to bottom, none grows into
   // it, and none fills its height: the box is as tall as what it holds.
   const hugsContent = (node) => {
+    if (node.clamp) return true;
     const flowing = node.children.filter(
       (c) => c.position !== "absolute" && c.position !== "fixed",
     );
