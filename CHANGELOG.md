@@ -1,3 +1,9 @@
+## v0.7.3 (2026-12-17)
+
+### Fix
+
+- drop an old section that only its own preview still uses (#7)
+
 ## v0.7.2 (2026-12-16)
 
 ### Fix
